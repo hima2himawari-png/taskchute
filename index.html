@@ -689,7 +689,7 @@
     }
 
     /* ==========================================================================
-       フォーム・時刻入力・コメント欄
+       フォーム・時刻入力・日付ボタン・コメント欄
        ========================================================================== */
     .form-group {
       display: flex;
@@ -763,8 +763,31 @@
       background-color: var(--surface);
     }
 
-    input[type="time"].form-control,
-    input[type="date"].form-control {
+    .date-picker-trigger {
+      appearance: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      height: 44px;
+      padding: 0 12px;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text-main);
+      background-color: var(--bg-base);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      cursor: pointer;
+      text-align: left;
+      touch-action: manipulation;
+    }
+
+    .date-picker-trigger:active {
+      border-color: var(--accent);
+      background-color: var(--surface);
+    }
+
+    input[type="time"].form-control {
       -webkit-appearance: none;
       appearance: none;
       min-width: 0 !important;
@@ -1254,6 +1277,12 @@
         return `${m}月${d}日 (${WEEKDAY_NAMES[dt.getDay()]})`;
       }
 
+      function formatDateFull(dateStr) {
+        const [y, m, d] = dateStr.split('-').map(Number);
+        const dt = new Date(y, m - 1, d);
+        return `${y}年${m}月${d}日 (${WEEKDAY_NAMES[dt.getDay()]})`;
+      }
+
       function timeToMin(str) {
         if (!str || !str.includes(':')) return null;
         const [h, m] = str.split(':').map(Number);
@@ -1320,7 +1349,6 @@
         settings: { dayStartTimes: { ...DEFAULT_DAY_START } }
       };
 
-      // ドラッグ・スワイプ操作中フラグ（1秒タイマーのDOM上書きによる干渉防止）
       let isInteractingWithList = false;
 
       function createInitialData() {
@@ -1468,9 +1496,6 @@
         return Math.max(0, sec);
       }
 
-      /* ========================================================================
-         改修1: 日跨ぎ繰り越しは「現実の今日より前の過去日」の未完了単発タスクのみに限定
-         ======================================================================== */
       function rolloverPastTasks() {
         const realToday = getTodayStr();
         let changed = false;
@@ -1496,7 +1521,6 @@
       }
 
       function applyDateTasks(targetDateStr) {
-        // 現実の今日より前の過去日の未完了・中断単発タスクだけを現実の今日へ繰り越す
         rolloverPastTasks();
 
         const [y, m, d] = targetDateStr.split('-').map(Number);
@@ -1611,7 +1635,6 @@
             remEstTotal += est;
           }
 
-          /* 改修4: 目標時刻の超過判定は「開始予定時刻が目標時刻を超えたとき (pStart > targetMin)」のみ */
           const targetMin = timeToMin(task.targetTime);
           let overdue = false;
           if (targetMin !== null && pStart !== null) {
@@ -1640,17 +1663,15 @@
       }
 
       /* ========================================================================
-         改修2: 完了済みタスクのすぐ真下（＝未着手タスクの先頭）に配置するヘルパー
+         完了済みタスクのすぐ真下（＝未着手タスクの先頭）に配置するヘルパー
          ======================================================================== */
       function placeTaskAtPendingHead(taskToPlace, targetDate) {
-        // 一旦配列から取り除く
         const existingIdx = state.tasks.indexOf(taskToPlace);
         if (existingIdx !== -1) {
           state.tasks.splice(existingIdx, 1);
         }
         taskToPlace.date = targetDate;
 
-        // targetDate 内の最後の完了済みタスクの位置を探し、その直後に挿入する
         let lastCompletedIdx = -1;
         let firstDateTaskIdx = -1;
         state.tasks.forEach((t, idx) => {
@@ -1681,12 +1702,10 @@
 
         const movedFromOtherDay = target.date !== realToday;
 
-        // 未来日や過去日の画面で開始した場合、現実の今日のタスク（ルーチン等）も確実に展開しておく
         if (movedFromOtherDay) {
           applyDateTasks(realToday);
         }
 
-        // 実行中タスク（現実の今日、または別日に残っていた実行中タスク）を中断して下にコピー
         const runningTask = state.tasks.find(
           t => t.status === 'running' && t.id !== taskId
         );
@@ -1723,7 +1742,6 @@
           };
         }
 
-        // 対象タスクを「現実の今日」の「完了済みタスクのすぐ真下（未着手先頭）」へ移動して開始
         placeTaskAtPendingHead(target, realToday);
         if (!target.startTime) target.startTime = nowStr;
         target.endTime = '';
@@ -1810,7 +1828,6 @@
           isInterruptedPart: false
         };
 
-        // 現実の今日の「完了済みタスクのすぐ真下（未着手先頭）」へ挿入
         placeTaskAtPendingHead(clonedRunning, realToday);
 
         if (interruptedCopy) {
@@ -2114,7 +2131,6 @@
         bindTaskInteractions();
       }
 
-      /* 改修3: 1秒ごとの時間経過に合わせてリスト上の各未着手・実行中タスクの予定時刻と超過表示を差分更新 */
       function updateTaskListLive(schedule) {
         if (isInteractingWithList) return;
         schedule.items.forEach(({ task, elapsedSec, startStr, endStr, overdue }) => {
@@ -2614,10 +2630,33 @@
         if (e.target === backdrop) closeModal();
       });
 
-      function openCalendarModal() {
-        const [initY, initM] = state.currentDate.split('-').map(Number);
+      /* ========================================================================
+         月曜始まりカレンダーモーダル
+         options = { initialDate, onSelect, onCancel } を渡すと任意の画面から日付選択ピッカーとして利用可能
+         ======================================================================== */
+      function openCalendarModal(options = null) {
+        const activeDate = (options && options.initialDate) ? options.initialDate : state.currentDate;
+        const [initY, initM] = activeDate.split('-').map(Number);
         let viewYear = initY;
         let viewMonth = initM - 1;
+
+        function handleCancel() {
+          if (options && typeof options.onCancel === 'function') {
+            options.onCancel();
+          } else {
+            closeModal();
+          }
+        }
+
+        function handlePick(pickedDateStr) {
+          if (options && typeof options.onSelect === 'function') {
+            options.onSelect(pickedDateStr);
+          } else {
+            applyDateTasks(pickedDateStr);
+            closeModal();
+            renderAll();
+          }
+        }
 
         function drawCal() {
           const rawFirstDay = new Date(viewYear, viewMonth, 1).getDay();
@@ -2632,7 +2671,7 @@
           }
           for (let d = 1; d <= lastDate; d++) {
             const ds = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-            const isSel = ds === state.currentDate;
+            const isSel = ds === activeDate;
             const isTd = ds === todayStr;
             cells += `<button type="button" class="cal-day-btn ${isSel ? 'selected' : ''} ${isTd ? 'today' : ''}" data-pick-date="${ds}">${d}</button>`;
           }
@@ -2654,15 +2693,15 @@
               </div>
             </div>
             <div class="modal-footer">
-              <button type="button" class="btn" id="calJumpToday">今日へ戻る</button>
+              <button type="button" class="btn" id="calJumpToday">${options ? '今日を選択' : '今日へ戻る'}</button>
               <div class="footer-right">
-                <button type="button" class="btn" id="calCancel">閉じる</button>
+                <button type="button" class="btn" id="calCancel">${options ? '戻る' : '閉じる'}</button>
               </div>
             </div>
           `);
 
-          document.getElementById('btnCloseCal')?.addEventListener('click', closeModal);
-          document.getElementById('calCancel')?.addEventListener('click', closeModal);
+          document.getElementById('btnCloseCal')?.addEventListener('click', handleCancel);
+          document.getElementById('calCancel')?.addEventListener('click', handleCancel);
           document.getElementById('calPrevM')?.addEventListener('click', () => {
             viewMonth--;
             if (viewMonth < 0) { viewMonth = 11; viewYear--; }
@@ -2674,15 +2713,11 @@
             drawCal();
           });
           document.getElementById('calJumpToday')?.addEventListener('click', () => {
-            applyDateTasks(getTodayStr());
-            closeModal();
-            renderAll();
+            handlePick(getTodayStr());
           });
           sheet.querySelectorAll('[data-pick-date]').forEach(btn => {
             btn.addEventListener('click', () => {
-              applyDateTasks(btn.dataset.pickDate);
-              closeModal();
-              renderAll();
+              handlePick(btn.dataset.pickDate);
             });
           });
         }
@@ -2752,11 +2787,11 @@
       }
 
       /* ========================================================================
-         改修5 & 改修2: タスク詳細・新規画面に「日付」欄を追加 + 「追加してすぐ開始」対応
+         タスク詳細・新規画面（日付欄をタップすると月曜始まりカレンダーモーダルを開く）
          ======================================================================== */
-      function openTaskModal(taskId = null) {
+      function openTaskModal(taskId = null, draftOverride = null) {
         const isEdit = !!taskId;
-        const task = isEdit
+        const baseTask = isEdit
           ? state.tasks.find(t => t.id === taskId)
           : {
               date: state.currentDate,
@@ -2771,10 +2806,21 @@
               routineId: null,
               isInterruptedPart: false
             };
-        if (!task) return;
+        if (!baseTask) return;
 
-        const statusLabel = task.status === 'running' ? '実行中' : task.status === 'completed' ? '完了' : '未着手';
-        const canPromoteToRoutine = isEdit && !task.routineId;
+        const formValues = {
+          title: draftOverride ? draftOverride.title : baseTask.title,
+          date: draftOverride ? draftOverride.date : (baseTask.date || state.currentDate),
+          targetTime: draftOverride ? draftOverride.targetTime : (baseTask.targetTime || ''),
+          startTime: draftOverride ? draftOverride.startTime : (baseTask.startTime || ''),
+          endTime: draftOverride ? draftOverride.endTime : (baseTask.endTime || ''),
+          estimate: draftOverride ? draftOverride.estimate : (baseTask.estimate || 15),
+          actual: draftOverride ? draftOverride.actual : (baseTask.actual || 0),
+          comment: draftOverride ? draftOverride.comment : (baseTask.comment || '')
+        };
+
+        const statusLabel = baseTask.status === 'running' ? '実行中' : baseTask.status === 'completed' ? '完了' : '未着手';
+        const canPromoteToRoutine = isEdit && !baseTask.routineId;
 
         openModal(`
           <div class="modal-header">
@@ -2787,12 +2833,16 @@
           <div class="modal-body">
             <div class="form-group">
               <label class="form-label" for="inpTitle">タスク名</label>
-              <input type="text" id="inpTitle" class="form-control" value="${esc(task.title)}" placeholder="タスク名を入力" />
+              <input type="text" id="inpTitle" class="form-control" value="${esc(formValues.title)}" placeholder="タスク名を入力" />
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="inpDate">日付</label>
-              <input type="date" id="inpDate" class="form-control" value="${esc(task.date || state.currentDate)}" />
+              <label class="form-label" for="btnPickTaskDate">日付</label>
+              <input type="hidden" id="inpDate" value="${esc(formValues.date)}" />
+              <button type="button" id="btnPickTaskDate" class="date-picker-trigger">
+                <span>${formatDateFull(formValues.date)}</span>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+              </button>
             </div>
 
             ${canPromoteToRoutine ? `
@@ -2806,7 +2856,7 @@
             <div class="form-group">
               <label class="form-label" for="inpTarget">目標時刻</label>
               <div class="input-with-btn">
-                <input type="time" id="inpTarget" class="form-control" value="${esc(task.targetTime || '')}" />
+                <input type="time" id="inpTarget" class="form-control" value="${esc(formValues.targetTime)}" />
                 <button type="button" class="clear-time-btn" data-clear="inpTarget">クリア</button>
               </div>
             </div>
@@ -2815,14 +2865,14 @@
               <div class="form-group">
                 <label class="form-label" for="inpStart">開始時刻</label>
                 <div class="input-with-btn">
-                  <input type="time" id="inpStart" class="form-control" value="${esc(task.startTime || '')}" />
+                  <input type="time" id="inpStart" class="form-control" value="${esc(formValues.startTime)}" />
                   <button type="button" class="clear-time-btn" data-clear="inpStart">クリア</button>
                 </div>
               </div>
               <div class="form-group">
                 <label class="form-label" for="inpEnd">終了時刻</label>
                 <div class="input-with-btn">
-                  <input type="time" id="inpEnd" class="form-control" value="${esc(task.endTime || '')}" />
+                  <input type="time" id="inpEnd" class="form-control" value="${esc(formValues.endTime)}" />
                   <button type="button" class="clear-time-btn" data-clear="inpEnd">クリア</button>
                 </div>
               </div>
@@ -2831,11 +2881,11 @@
             <div class="form-row-2">
               <div class="form-group">
                 <label class="form-label" for="inpEst">見積時間（分）</label>
-                <input type="number" id="inpEst" class="form-control" min="1" max="600" inputmode="numeric" value="${task.estimate || 15}" />
+                <input type="number" id="inpEst" class="form-control" min="1" max="600" inputmode="numeric" value="${formValues.estimate}" />
               </div>
               <div class="form-group">
                 <label class="form-label" for="inpAct">実績時間（分）</label>
-                <input type="number" id="inpAct" class="form-control" min="0" max="600" inputmode="numeric" value="${task.actual || 0}" />
+                <input type="number" id="inpAct" class="form-control" min="0" max="600" inputmode="numeric" value="${formValues.actual}" />
               </div>
             </div>
 
@@ -2846,7 +2896,7 @@
                 <label for="inpComment">コメント</label>
                 <button type="button" class="mini-toggle-btn" id="btnExpandComment">広く書く</button>
               </div>
-              <textarea id="inpComment" class="form-control" placeholder="コメントを入力">${esc(task.comment || '')}</textarea>
+              <textarea id="inpComment" class="form-control" placeholder="コメントを入力">${esc(formValues.comment)}</textarea>
             </div>
           </div>
           <div class="modal-footer">
@@ -2860,6 +2910,29 @@
             </div>
           </div>
         `);
+
+        // 日付ボタンタップで月曜始まりカレンダーモーダルを開く
+        document.getElementById('btnPickTaskDate')?.addEventListener('click', () => {
+          const currentDraft = {
+            title: document.getElementById('inpTitle').value,
+            date: document.getElementById('inpDate').value || formValues.date,
+            targetTime: document.getElementById('inpTarget').value,
+            startTime: document.getElementById('inpStart').value,
+            endTime: document.getElementById('inpEnd').value,
+            estimate: document.getElementById('inpEst').value,
+            actual: document.getElementById('inpAct').value,
+            comment: document.getElementById('inpComment').value
+          };
+          openCalendarModal({
+            initialDate: currentDraft.date,
+            onSelect: (pickedDate) => {
+              openTaskModal(taskId, { ...currentDraft, date: pickedDate });
+            },
+            onCancel: () => {
+              openTaskModal(taskId, currentDraft);
+            }
+          });
+        });
 
         const commentEl = document.getElementById('inpComment');
         const expandBtn = document.getElementById('btnExpandComment');
@@ -2881,15 +2954,15 @@
         document.getElementById('btnCloseTk')?.addEventListener('click', closeModal);
         document.getElementById('btnCancelTk')?.addEventListener('click', closeModal);
         document.getElementById('btnPromoteRoutine')?.addEventListener('click', () => {
-          const currentTitle = document.getElementById('inpTitle').value.trim() || task.title;
-          const currentDateVal = document.getElementById('inpDate').value || task.date;
-          const currentEst = Math.max(1, Number(document.getElementById('inpEst').value) || task.estimate || 15);
-          const currentTarget = document.getElementById('inpTarget').value || task.targetTime || '';
-          task.title = currentTitle;
-          task.date = currentDateVal;
-          task.estimate = currentEst;
-          task.targetTime = currentTarget;
-          promoteTaskToRoutine(task.id);
+          const currentTitle = document.getElementById('inpTitle').value.trim() || baseTask.title;
+          const currentDateVal = document.getElementById('inpDate').value || baseTask.date;
+          const currentEst = Math.max(1, Number(document.getElementById('inpEst').value) || baseTask.estimate || 15);
+          const currentTarget = document.getElementById('inpTarget').value || baseTask.targetTime || '';
+          baseTask.title = currentTitle;
+          baseTask.date = currentDateVal;
+          baseTask.estimate = currentEst;
+          baseTask.targetTime = currentTarget;
+          promoteTaskToRoutine(baseTask.id);
         });
         sheet.querySelectorAll('[data-clear]').forEach(btn => {
           btn.addEventListener('click', () => {
@@ -2899,7 +2972,7 @@
         });
         document.getElementById('btnDelTk')?.addEventListener('click', () => {
           closeModal();
-          deleteTask(task.id, true);
+          deleteTask(baseTask.id, true);
         });
 
         function handleSaveTask(startImmediately) {
@@ -2917,23 +2990,22 @@
           const commentVal = document.getElementById('inpComment').value || '';
 
           if (isEdit) {
-            const prevDate = task.date;
-            task.title = titleVal;
-            task.date = dateVal;
-            task.estimate = estVal;
-            task.actual = actVal;
-            if (task.status !== 'running') task.baseElapsedSec = actVal * 60;
-            task.targetTime = targetVal;
-            task.startTime = startVal;
-            task.endTime = endVal;
-            task.comment = commentVal;
+            const prevDate = baseTask.date;
+            baseTask.title = titleVal;
+            baseTask.date = dateVal;
+            baseTask.estimate = estVal;
+            baseTask.actual = actVal;
+            if (baseTask.status !== 'running') baseTask.baseElapsedSec = actVal * 60;
+            baseTask.targetTime = targetVal;
+            baseTask.startTime = startVal;
+            baseTask.endTime = endVal;
+            baseTask.comment = commentVal;
 
             if (prevDate !== dateVal) {
-              // 日付を変更して保存した場合は移動先の日付のリストへ移して表示も切り替える
-              const idx = state.tasks.indexOf(task);
+              const idx = state.tasks.indexOf(baseTask);
               if (idx !== -1) {
                 state.tasks.splice(idx, 1);
-                state.tasks.push(task);
+                state.tasks.push(baseTask);
               }
               applyDateTasks(dateVal);
               closeModal();
@@ -2961,14 +3033,12 @@
             };
 
             if (startImmediately) {
-              // 「追加してすぐ開始」は現実の今日の未着手先頭へ移動して開始
               state.tasks.push(newTask);
               closeModal();
               startTask(newTask.id);
               return;
             }
 
-            // 通常保存：指定日付のリストへ挿入（未着手先頭へ配置）
             applyDateTasks(dateVal);
             placeTaskAtPendingHead(newTask, dateVal);
             state.currentDate = dateVal;
@@ -3172,7 +3242,6 @@
 
       setInterval(() => {
         const today = getTodayStr();
-        // 現実の日付を跨いだら過去日の未完了・中断単発タスクを現実の今日へ繰り越す
         if (state.tasks.some(t => t.date < today && t.status !== 'completed')) {
           const wasViewingYesterday = state.currentDate === shiftDateStr(today, -1);
           applyDateTasks(wasViewingYesterday ? today : state.currentDate);
@@ -3187,7 +3256,6 @@
             const stripEl = document.getElementById('stripElapsed');
             if (stripEl) stripEl.textContent = fmtClock(run.elapsedSec);
           }
-          // リスト上の各未着手・実行中タスクの予定時刻（開始 - 終了）と赤表示も自動更新
           updateTaskListLive(s);
         }
       }, 1000);
