@@ -1320,6 +1320,9 @@
         settings: { dayStartTimes: { ...DEFAULT_DAY_START } }
       };
 
+      // ドラッグ・スワイプ操作中フラグ（1秒タイマーのDOM上書きによる干渉防止）
+      let isInteractingWithList = false;
+
       function createInitialData() {
         const today = getTodayStr();
         return {
@@ -1465,24 +1468,39 @@
         return Math.max(0, sec);
       }
 
-      function applyDateTasks(targetDateStr) {
-        const [y, m, d] = targetDateStr.split('-').map(Number);
-        const dt = new Date(y, m - 1, d);
+      /* ========================================================================
+         改修1: 日跨ぎ繰り越しは「現実の今日より前の過去日」の未完了単発タスクのみに限定
+         ======================================================================== */
+      function rolloverPastTasks() {
+        const realToday = getTodayStr();
+        let changed = false;
 
         state.tasks.forEach(t => {
-          if (t.date < targetDateStr && t.status !== 'completed') {
+          if (t.date < realToday && t.status !== 'completed') {
             if (t.status === 'running') {
               const sec = getElapsedSec(t);
               t.baseElapsedSec = sec;
               t.actual = Math.max(t.actual, Math.round(sec / 60));
               t.startedAtMs = null;
               t.status = 'pending';
+              changed = true;
             }
             if (!t.routineId) {
-              t.date = targetDateStr;
+              t.date = realToday;
+              changed = true;
             }
           }
         });
+
+        return changed;
+      }
+
+      function applyDateTasks(targetDateStr) {
+        // 現実の今日より前の過去日の未完了・中断単発タスクだけを現実の今日へ繰り越す
+        rolloverPastTasks();
+
+        const [y, m, d] = targetDateStr.split('-').map(Number);
+        const dt = new Date(y, m - 1, d);
 
         state.routines.forEach(rt => {
           if (!doesRoutineMatch(rt, dt)) return;
@@ -1536,6 +1554,9 @@
           const today = getTodayStr();
           if (state.currentDate !== today) {
             applyDateTasks(today);
+          } else {
+            rolloverPastTasks();
+            saveState();
           }
         } catch (e) {
           state = createInitialData();
@@ -1590,10 +1611,11 @@
             remEstTotal += est;
           }
 
+          /* 改修4: 目標時刻の超過判定は「開始予定時刻が目標時刻を超えたとき (pStart > targetMin)」のみ */
           const targetMin = timeToMin(task.targetTime);
           let overdue = false;
-          if (targetMin !== null && pStart !== null && pEnd !== null) {
-            if (pStart > targetMin || pEnd > targetMin) overdue = true;
+          if (targetMin !== null && pStart !== null) {
+            if (pStart > targetMin) overdue = true;
           }
 
           return {
@@ -1618,16 +1640,55 @@
       }
 
       /* ========================================================================
+         改修2: 完了済みタスクのすぐ真下（＝未着手タスクの先頭）に配置するヘルパー
+         ======================================================================== */
+      function placeTaskAtPendingHead(taskToPlace, targetDate) {
+        // 一旦配列から取り除く
+        const existingIdx = state.tasks.indexOf(taskToPlace);
+        if (existingIdx !== -1) {
+          state.tasks.splice(existingIdx, 1);
+        }
+        taskToPlace.date = targetDate;
+
+        // targetDate 内の最後の完了済みタスクの位置を探し、その直後に挿入する
+        let lastCompletedIdx = -1;
+        let firstDateTaskIdx = -1;
+        state.tasks.forEach((t, idx) => {
+          if (t.date === targetDate) {
+            if (firstDateTaskIdx === -1) firstDateTaskIdx = idx;
+            if (t.status === 'completed') lastCompletedIdx = idx;
+          }
+        });
+
+        if (lastCompletedIdx !== -1) {
+          state.tasks.splice(lastCompletedIdx + 1, 0, taskToPlace);
+        } else if (firstDateTaskIdx !== -1) {
+          state.tasks.splice(firstDateTaskIdx, 0, taskToPlace);
+        } else {
+          state.tasks.push(taskToPlace);
+        }
+      }
+
+      /* ========================================================================
          タスク実行・中断コピー・完了済み再実行・削除
          ======================================================================== */
       function startTask(taskId) {
         const now = new Date();
         const nowStr = minToTime(now.getHours() * 60 + now.getMinutes());
+        const realToday = getTodayStr(now);
         const target = state.tasks.find(t => t.id === taskId);
         if (!target) return;
 
+        const movedFromOtherDay = target.date !== realToday;
+
+        // 未来日や過去日の画面で開始した場合、現実の今日のタスク（ルーチン等）も確実に展開しておく
+        if (movedFromOtherDay) {
+          applyDateTasks(realToday);
+        }
+
+        // 実行中タスク（現実の今日、または別日に残っていた実行中タスク）を中断して下にコピー
         const runningTask = state.tasks.find(
-          t => t.status === 'running' && t.id !== taskId && t.date === target.date
+          t => t.status === 'running' && t.id !== taskId
         );
 
         let interruptedCopy = null;
@@ -1662,6 +1723,8 @@
           };
         }
 
+        // 対象タスクを「現実の今日」の「完了済みタスクのすぐ真下（未着手先頭）」へ移動して開始
+        placeTaskAtPendingHead(target, realToday);
         if (!target.startTime) target.startTime = nowStr;
         target.endTime = '';
         target.status = 'running';
@@ -1674,10 +1737,15 @@
           }
         }
 
+        state.currentDate = realToday;
+        state.activeTab = 'tasks';
         saveState();
         renderAll();
+
         if (interruptedCopy) {
           showToast(`「${runningTask.title}」を中断し、下にコピーしました`);
+        } else if (movedFromOtherDay) {
+          showToast(`今日に移動して「${target.title}」を開始しました`);
         }
       }
 
@@ -1687,10 +1755,14 @@
 
         const now = new Date();
         const nowStr = minToTime(now.getHours() * 60 + now.getMinutes());
+        const realToday = getTodayStr(now);
+        const movedFromOtherDay = source.date !== realToday;
 
-        const runningTask = state.tasks.find(
-          t => t.status === 'running' && t.date === source.date
-        );
+        if (movedFromOtherDay) {
+          applyDateTasks(realToday);
+        }
+
+        const runningTask = state.tasks.find(t => t.status === 'running');
         let interruptedCopy = null;
         if (runningTask) {
           const sec = getElapsedSec(runningTask);
@@ -1723,7 +1795,7 @@
 
         const clonedRunning = {
           id: genId('tk'),
-          date: source.date,
+          date: realToday,
           title: source.title,
           status: 'running',
           estimate: Math.max(1, Number(source.estimate) || 10),
@@ -1738,18 +1810,23 @@
           isInterruptedPart: false
         };
 
-        const srcIdx = state.tasks.indexOf(source);
-        const insertPos = srcIdx !== -1 ? srcIdx + 1 : state.tasks.length;
-        state.tasks.splice(insertPos, 0, clonedRunning);
+        // 現実の今日の「完了済みタスクのすぐ真下（未着手先頭）」へ挿入
+        placeTaskAtPendingHead(clonedRunning, realToday);
 
         if (interruptedCopy) {
           const runIdx = state.tasks.indexOf(clonedRunning);
           state.tasks.splice(runIdx + 1, 0, interruptedCopy);
         }
 
+        state.currentDate = realToday;
+        state.activeTab = 'tasks';
         saveState();
         renderAll();
-        showToast(`「${source.title}」をコピーして開始しました`);
+        showToast(
+          movedFromOtherDay
+            ? `今日にコピーして「${source.title}」を開始しました`
+            : `「${source.title}」をコピーして開始しました`
+        );
       }
 
       function completeTask(taskId) {
@@ -1820,11 +1897,9 @@
         canvas.height = height;
         const ctx = canvas.getContext('2d');
 
-        // 背景
         ctx.fillStyle = '#EEF2F5';
         ctx.fillRect(0, 0, width, height);
 
-        // カード枠
         ctx.fillStyle = '#FFFFFF';
         ctx.strokeStyle = '#CBD5E1';
         ctx.lineWidth = 2;
@@ -1833,7 +1908,6 @@
         ctx.fill();
         ctx.stroke();
 
-        // ヘッダー
         ctx.fillStyle = '#1E293B';
         ctx.font = 'bold 28px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif';
         ctx.fillText(`たすくしゅーと — ${formatDateShort(state.currentDate)}`, 72, 92);
@@ -1842,7 +1916,6 @@
         ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif';
         ctx.fillText(`現在時刻 ${s.nowStr}  ／  終了予定 ${s.allEndStr}`, 72, 126);
 
-        // 進捗リング
         const cx = 150;
         const cy = 245;
         const r = 64;
@@ -1876,7 +1949,6 @@
         ctx.fillText('完了率', cx, cy + 26);
         ctx.textAlign = 'left';
 
-        // 数値ボックス群
         const stats = [
           { label: 'タスク進捗', value: `${s.completedCount} / ${s.totalCount} 完了（残り ${s.remainingCount}）` },
           { label: '実績時間', value: fmtMin(s.actualMinTotal) },
@@ -1934,7 +2006,6 @@
             }
           }
 
-          // フォールバック：ダウンロードリンク生成
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
@@ -2041,6 +2112,35 @@
         html += `</div>`;
         main.innerHTML = html;
         bindTaskInteractions();
+      }
+
+      /* 改修3: 1秒ごとの時間経過に合わせてリスト上の各未着手・実行中タスクの予定時刻と超過表示を差分更新 */
+      function updateTaskListLive(schedule) {
+        if (isInteractingWithList) return;
+        schedule.items.forEach(({ task, elapsedSec, startStr, endStr, overdue }) => {
+          const card = document.querySelector(`.task-card[data-card-id="${task.id}"]`);
+          if (!card) return;
+
+          if (task.status !== 'completed') {
+            const rangeEl = card.querySelector('.time-range-badge');
+            if (rangeEl) {
+              const nextRange = `${startStr} - ${endStr}`;
+              if (rangeEl.textContent !== nextRange) rangeEl.textContent = nextRange;
+              rangeEl.classList.toggle('overdue', overdue);
+            }
+            const targetEl = card.querySelector('.target-badge');
+            if (targetEl) {
+              targetEl.classList.toggle('overdue', overdue);
+            }
+          }
+
+          if (task.status === 'running') {
+            const pillEl = card.querySelector('.duration-pill');
+            if (pillEl) {
+              pillEl.textContent = `${fmtClock(elapsedSec)} / 見積 ${task.estimate}分`;
+            }
+          }
+        });
       }
 
       function renderCommentsView() {
@@ -2281,6 +2381,7 @@
       }
 
       function renderAll() {
+        isInteractingWithList = false;
         const schedule = calcSchedule();
         renderHeader(schedule);
         document.querySelectorAll('.nav-btn[data-tab]').forEach(btn => {
@@ -2329,6 +2430,7 @@
 
           function beginDrag() {
             gestureMode = 'drag';
+            isInteractingWithList = true;
             wrap.classList.add('dragging');
             if (navigator.vibrate) navigator.vibrate(15);
           }
@@ -2350,6 +2452,7 @@
 
           function endDrag() {
             gestureMode = null;
+            isInteractingWithList = false;
             wrap.classList.remove('dragging');
             const orderedIds = Array.from(list.querySelectorAll('.task-row-wrap')).map(el => el.dataset.taskId);
             const dayTasks = state.tasks.filter(t => t.date === state.currentDate);
@@ -2369,6 +2472,7 @@
 
           function endSwipe() {
             gestureMode = null;
+            isInteractingWithList = false;
             card.classList.remove('swiping');
             if (swipeOffset < -95) {
               card.style.transform = 'translateX(-100%)';
@@ -2406,6 +2510,7 @@
               if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.4 && dx < 0) {
                 clearTimeout(longPressTimer);
                 gestureMode = 'swipe';
+                isInteractingWithList = true;
                 moved = true;
                 wrap.classList.add('swiping-active');
                 card.classList.add('swiping');
@@ -2451,6 +2556,7 @@
                 if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.4 && dx < 0) {
                   clearTimeout(longPressTimer);
                   gestureMode = 'swipe';
+                  isInteractingWithList = true;
                   moved = true;
                   wrap.classList.add('swiping-active');
                   card.classList.add('swiping');
@@ -2645,11 +2751,15 @@
         document.getElementById('btnShareSum')?.addEventListener('click', shareSummaryAsImage);
       }
 
+      /* ========================================================================
+         改修5 & 改修2: タスク詳細・新規画面に「日付」欄を追加 + 「追加してすぐ開始」対応
+         ======================================================================== */
       function openTaskModal(taskId = null) {
         const isEdit = !!taskId;
         const task = isEdit
           ? state.tasks.find(t => t.id === taskId)
           : {
+              date: state.currentDate,
               title: '',
               estimate: 20,
               actual: 0,
@@ -2678,6 +2788,11 @@
             <div class="form-group">
               <label class="form-label" for="inpTitle">タスク名</label>
               <input type="text" id="inpTitle" class="form-control" value="${esc(task.title)}" placeholder="タスク名を入力" />
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="inpDate">日付</label>
+              <input type="date" id="inpDate" class="form-control" value="${esc(task.date || state.currentDate)}" />
             </div>
 
             ${canPromoteToRoutine ? `
@@ -2735,7 +2850,10 @@
             </div>
           </div>
           <div class="modal-footer">
-            ${isEdit ? `<button type="button" class="btn danger-ghost" id="btnDelTk">削除</button>` : ''}
+            ${isEdit
+              ? `<button type="button" class="btn danger-ghost" id="btnDelTk">削除</button>`
+              : `<button type="button" class="btn soft-accent" id="btnSaveAndStartTk">追加してすぐ開始</button>`
+            }
             <div class="footer-right">
               <button type="button" class="btn" id="btnCancelTk">キャンセル</button>
               <button type="button" class="btn primary" id="btnSaveTk">保存する</button>
@@ -2764,9 +2882,11 @@
         document.getElementById('btnCancelTk')?.addEventListener('click', closeModal);
         document.getElementById('btnPromoteRoutine')?.addEventListener('click', () => {
           const currentTitle = document.getElementById('inpTitle').value.trim() || task.title;
+          const currentDateVal = document.getElementById('inpDate').value || task.date;
           const currentEst = Math.max(1, Number(document.getElementById('inpEst').value) || task.estimate || 15);
           const currentTarget = document.getElementById('inpTarget').value || task.targetTime || '';
           task.title = currentTitle;
+          task.date = currentDateVal;
           task.estimate = currentEst;
           task.targetTime = currentTarget;
           promoteTaskToRoutine(task.id);
@@ -2781,12 +2901,14 @@
           closeModal();
           deleteTask(task.id, true);
         });
-        document.getElementById('btnSaveTk')?.addEventListener('click', () => {
+
+        function handleSaveTask(startImmediately) {
           const titleVal = document.getElementById('inpTitle').value.trim();
           if (!titleVal) {
             showToast('タスク名を入力してください');
             return;
           }
+          const dateVal = document.getElementById('inpDate').value || state.currentDate;
           const estVal = Math.max(1, Number(document.getElementById('inpEst').value) || 15);
           const actVal = Math.max(0, Number(document.getElementById('inpAct').value) || 0);
           const targetVal = document.getElementById('inpTarget').value || '';
@@ -2795,7 +2917,9 @@
           const commentVal = document.getElementById('inpComment').value || '';
 
           if (isEdit) {
+            const prevDate = task.date;
             task.title = titleVal;
+            task.date = dateVal;
             task.estimate = estVal;
             task.actual = actVal;
             if (task.status !== 'running') task.baseElapsedSec = actVal * 60;
@@ -2803,10 +2927,25 @@
             task.startTime = startVal;
             task.endTime = endVal;
             task.comment = commentVal;
+
+            if (prevDate !== dateVal) {
+              // 日付を変更して保存した場合は移動先の日付のリストへ移して表示も切り替える
+              const idx = state.tasks.indexOf(task);
+              if (idx !== -1) {
+                state.tasks.splice(idx, 1);
+                state.tasks.push(task);
+              }
+              applyDateTasks(dateVal);
+              closeModal();
+              state.activeTab = 'tasks';
+              renderAll();
+              showToast(`${formatDateShort(dateVal)} に移動しました`);
+              return;
+            }
           } else {
             const newTask = {
               id: genId('tk'),
-              date: state.currentDate,
+              date: dateVal,
               title: titleVal,
               status: endVal ? 'completed' : 'pending',
               estimate: estVal,
@@ -2820,18 +2959,29 @@
               routineId: null,
               isInterruptedPart: false
             };
-            const firstDayIdx = state.tasks.findIndex(t => t.date === state.currentDate);
-            if (firstDayIdx !== -1) {
-              state.tasks.splice(firstDayIdx, 0, newTask);
-            } else {
-              state.tasks.unshift(newTask);
+
+            if (startImmediately) {
+              // 「追加してすぐ開始」は現実の今日の未着手先頭へ移動して開始
+              state.tasks.push(newTask);
+              closeModal();
+              startTask(newTask.id);
+              return;
             }
+
+            // 通常保存：指定日付のリストへ挿入（未着手先頭へ配置）
+            applyDateTasks(dateVal);
+            placeTaskAtPendingHead(newTask, dateVal);
+            state.currentDate = dateVal;
           }
+
           saveState();
           closeModal();
           state.activeTab = 'tasks';
           renderAll();
-        });
+        }
+
+        document.getElementById('btnSaveTk')?.addEventListener('click', () => handleSaveTask(false));
+        document.getElementById('btnSaveAndStartTk')?.addEventListener('click', () => handleSaveTask(true));
       }
 
       function openRoutineModal(routineId = null) {
@@ -3022,8 +3172,10 @@
 
       setInterval(() => {
         const today = getTodayStr();
-        if (state.currentDate === today && state.tasks.some(t => t.date < today && t.status !== 'completed')) {
-          applyDateTasks(today);
+        // 現実の日付を跨いだら過去日の未完了・中断単発タスクを現実の今日へ繰り越す
+        if (state.tasks.some(t => t.date < today && t.status !== 'completed')) {
+          const wasViewingYesterday = state.currentDate === shiftDateStr(today, -1);
+          applyDateTasks(wasViewingYesterday ? today : state.currentDate);
           renderAll();
           return;
         }
@@ -3034,9 +3186,9 @@
           if (run) {
             const stripEl = document.getElementById('stripElapsed');
             if (stripEl) stripEl.textContent = fmtClock(run.elapsedSec);
-            const pillEl = document.querySelector(`.task-card[data-card-id="${run.task.id}"] .duration-pill`);
-            if (pillEl) pillEl.textContent = `${fmtClock(run.elapsedSec)} / 見積 ${run.task.estimate}分`;
           }
+          // リスト上の各未着手・実行中タスクの予定時刻（開始 - 終了）と赤表示も自動更新
+          updateTaskListLive(s);
         }
       }, 1000);
 
