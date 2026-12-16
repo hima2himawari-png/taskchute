@@ -260,7 +260,11 @@
       padding: 10px 12px calc(var(--nav-height) + var(--safe-bottom) + 20px);
     }
 
-    /* 下部5タブ（選択中タブはメイン画面と同じ淡いブルーグレー背景） */
+    /* ==========================================================================
+       下部5タブ（インデックスカード風デザイン）
+       選択中のタブは上のメイン画面とひと続きの紙のように繋がり、
+       非選択タブの上部のみ境界線で区切る
+       ========================================================================== */
     .bottom-nav {
       position: fixed;
       bottom: 0;
@@ -269,20 +273,34 @@
       max-width: 960px;
       margin: 0 auto;
       height: calc(var(--nav-height) + var(--safe-bottom));
-      padding: 5px 6px calc(5px + var(--safe-bottom));
+      padding: 0 6px calc(6px + var(--safe-bottom));
       background-color: var(--surface);
-      border-top: 1px solid var(--border-color);
       display: grid;
       grid-template-columns: repeat(5, 1fr);
       gap: 4px;
       z-index: 30;
     }
 
+    /* 背面ページの境界線（選択中タブの下に潜り込むベースライン） */
+    .bottom-nav::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 1px;
+      background-color: var(--border-color);
+      z-index: 1;
+    }
+
     .nav-btn {
+      position: relative;
+      z-index: 2;
       appearance: none;
       border: 1px solid transparent;
+      border-top: none;
       background: transparent;
-      border-radius: 12px;
+      border-radius: 0 0 12px 12px;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -292,9 +310,9 @@
       font-size: 10px;
       font-weight: 600;
       cursor: pointer;
-      padding: 4px 2px;
+      padding: 5px 2px 4px;
       touch-action: manipulation;
-      transition: background-color 0.15s ease, color 0.15s ease;
+      transition: color 0.15s ease;
     }
 
     .nav-btn svg {
@@ -307,11 +325,15 @@
       stroke-linejoin: round;
     }
 
+    /* 選択中のタブ：メイン画面と同じ背景色で上の境界線を覆い隠し、左右と下を枠線で囲む */
     .nav-btn.active {
       background-color: var(--bg-base);
-      border-color: var(--border-color);
+      border-left-color: var(--border-color);
+      border-right-color: var(--border-color);
+      border-bottom-color: var(--border-color);
       color: var(--accent);
       font-weight: 700;
+      z-index: 3;
     }
 
     .nav-btn.add-tab {
@@ -1422,6 +1444,7 @@
               scheduleType: 'daily',
               weekdays: [0, 1, 2, 3, 4, 5, 6],
               nthWeeks: [1, 2, 3, 4, 5],
+              afterDays: 3,
               enabled: true
             },
             {
@@ -1432,6 +1455,7 @@
               scheduleType: 'daily',
               weekdays: [0, 1, 2, 3, 4, 5, 6],
               nthWeeks: [1, 2, 3, 4, 5],
+              afterDays: 1,
               enabled: true
             },
             {
@@ -1442,6 +1466,7 @@
               scheduleType: 'weekly',
               weekdays: [2, 5],
               nthWeeks: [1, 2, 3, 4, 5],
+              afterDays: 7,
               enabled: true
             }
           ],
@@ -1541,7 +1566,41 @@
                  Array.isArray(rt.nthWeeks) &&
                  rt.nthWeeks.includes(nth);
         }
+        // 'after_days' は完了時に次回分を自動生成するため日付一致では生成しない
         return false;
+      }
+
+      function scheduleNextAfterCompletionRoutine(completedTask) {
+        if (!completedTask || !completedTask.routineId) return null;
+        const rt = state.routines.find(r => r.id === completedTask.routineId);
+        if (!rt || !rt.enabled || rt.scheduleType !== 'after_days') return null;
+
+        const days = Math.max(1, Number(rt.afterDays) || 1);
+        const baseDate = completedTask.date || getTodayStr();
+        const nextDate = shiftDateStr(baseDate, days);
+
+        const alreadyExists = state.tasks.some(
+          t => t.date === nextDate && t.routineId === rt.id && t.status !== 'completed'
+        );
+        if (alreadyExists) return nextDate;
+
+        state.tasks.push({
+          id: genId('tk'),
+          date: nextDate,
+          title: rt.title,
+          status: 'pending',
+          estimate: Number(rt.estimate) || 15,
+          actual: 0,
+          targetTime: rt.targetTime || '',
+          startTime: '',
+          endTime: '',
+          startedAtMs: null,
+          baseElapsedSec: 0,
+          comment: '',
+          routineId: rt.id,
+          isInterruptedPart: false
+        });
+        return nextDate;
       }
 
       function getElapsedSec(task) {
@@ -1583,6 +1642,12 @@
             if (!t.routineId) {
               t.date = realToday;
               changed = true;
+            } else {
+              const rt = state.routines.find(r => r.id === t.routineId);
+              if (rt && rt.scheduleType === 'after_days') {
+                t.date = realToday;
+                changed = true;
+              }
             }
           }
         });
@@ -1642,7 +1707,10 @@
             comment: t.comment !== undefined ? t.comment : (t.note || ''),
             isInterruptedPart: !!t.isInterruptedPart
           })) : [];
-          state.routines = Array.isArray(p.routines) ? p.routines : [];
+          state.routines = Array.isArray(p.routines) ? p.routines.map(r => ({
+            ...r,
+            afterDays: Math.max(1, Number(r.afterDays) || 3)
+          })) : [];
           state.settings = {
             dayStartTimes: {
               ...DEFAULT_DAY_START,
@@ -1937,8 +2005,13 @@
         target.startedAtMs = null;
         target.status = 'completed';
 
+        const nextScheduledDate = scheduleNextAfterCompletionRoutine(target);
+
         saveState();
         renderAll();
+        if (nextScheduledDate) {
+          showToast(`次回分を ${formatDateShort(nextScheduledDate)} に登録しました`);
+        }
       }
 
       function deleteTask(taskId, showMsg = true) {
@@ -1966,6 +2039,7 @@
           scheduleType: 'weekly',
           weekdays: [dow],
           nthWeeks: [1, 2, 3, 4, 5],
+          afterDays: 3,
           enabled: true
         };
 
@@ -2002,7 +2076,7 @@
 
         ctx.fillStyle = '#1E293B';
         ctx.font = 'bold 28px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif';
-        ctx.fillText(`たすくしゅーと — ${formatDateShort(state.currentDate)}`, 72, 92);
+        ctx.fillText(formatDateShort(state.currentDate), 72, 92);
 
         ctx.fillStyle = '#64748B';
         ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif';
@@ -2089,7 +2163,7 @@
             try {
               await navigator.share({
                 files: [file],
-                title: `たすくしゅーと ${formatDateShort(state.currentDate)} サマリー`
+                title: `${formatDateShort(state.currentDate)} サマリー`
               });
               showToast('共有シートを開きました');
               return;
@@ -2487,6 +2561,7 @@
 
       function formatRoutineText(rt) {
         if (rt.scheduleType === 'daily') return '毎日';
+        if (rt.scheduleType === 'after_days') return `完了${Math.max(1, Number(rt.afterDays) || 1)}日後`;
         const days = (rt.weekdays || []).slice().sort((a, b) => MON_FIRST_ORDER.indexOf(a) - MON_FIRST_ORDER.indexOf(b)).map(d => WEEKDAY_NAMES[d]).join('・') || '未選択';
         if (rt.scheduleType === 'weekly') return `毎週 ${days}`;
         const weeks = (rt.nthWeeks || []).slice().sort().map(w => `第${w}`).join('・') || '未選択';
@@ -3271,6 +3346,7 @@
               scheduleType: 'daily',
               weekdays: [1, 2, 3, 4, 5],
               nthWeeks: [1, 2, 3, 4, 5],
+              afterDays: 3,
               enabled: true
             };
         if (!rt) return;
@@ -3279,6 +3355,7 @@
         let selType = rt.scheduleType || 'daily';
         let selDays = new Set(rt.weekdays || [1, 2, 3, 4, 5]);
         let selWeeks = new Set(rt.nthWeeks || [1, 2, 3, 4, 5]);
+        const initAfterDays = Math.max(1, Number(rt.afterDays) || 3);
 
         openModal(`
           <div class="modal-header">
@@ -3318,6 +3395,7 @@
                 <button type="button" class="chip-btn ${selType === 'daily' ? 'selected' : ''}" data-type="daily">毎日</button>
                 <button type="button" class="chip-btn ${selType === 'weekly' ? 'selected' : ''}" data-type="weekly">曜日指定</button>
                 <button type="button" class="chip-btn ${selType === 'nth_weekly' ? 'selected' : ''}" data-type="nth_weekly">第1〜第5週</button>
+                <button type="button" class="chip-btn ${selType === 'after_days' ? 'selected' : ''}" data-type="after_days">完了N日後</button>
               </div>
             </div>
             <div class="form-group" id="blkWeeks" style="display:${selType === 'nth_weekly' ? 'flex' : 'none'};">
@@ -3326,11 +3404,19 @@
                 ${[1, 2, 3, 4, 5].map(w => `<button type="button" class="chip-btn ${selWeeks.has(w) ? 'selected' : ''}" data-wk="${w}">第${w}週</button>`).join('')}
               </div>
             </div>
-            <div class="form-group" id="blkDays" style="display:${selType === 'daily' ? 'none' : 'flex'};">
+            <div class="form-group" id="blkDays" style="display:${(selType === 'weekly' || selType === 'nth_weekly') ? 'flex' : 'none'};">
               <label class="form-label">対象曜日</label>
               <div class="chip-group">
                 ${MON_FIRST_ORDER.map(d => `<button type="button" class="chip-btn ${selDays.has(d) ? 'selected' : ''}" data-dy="${d}">${WEEKDAY_NAMES[d]}</button>`).join('')}
               </div>
+            </div>
+            <div class="form-group" id="blkAfterDays" style="display:${selType === 'after_days' ? 'flex' : 'none'};">
+              <label class="form-label" for="inpRtAfterDays">完了から何日後に繰り返すか（日）</label>
+              <div class="input-with-btn">
+                <input type="number" id="inpRtAfterDays" class="form-control" min="1" max="365" inputmode="numeric" value="${initAfterDays}" />
+                <span class="nowrap" style="font-size:14px; font-weight:700; color:var(--text-main);">日後</span>
+              </div>
+              <div style="font-size:11px; color:var(--text-muted);">タスクを完了した日の N日後に次のタスクが自動で追加されます。</div>
             </div>
           </div>
           <div class="modal-footer">
@@ -3355,7 +3441,8 @@
             selType = btn.dataset.type;
             sheet.querySelectorAll('[data-type]').forEach(b => b.classList.toggle('selected', b === btn));
             document.getElementById('blkWeeks').style.display = selType === 'nth_weekly' ? 'flex' : 'none';
-            document.getElementById('blkDays').style.display = selType === 'daily' ? 'none' : 'flex';
+            document.getElementById('blkDays').style.display = (selType === 'weekly' || selType === 'nth_weekly') ? 'flex' : 'none';
+            document.getElementById('blkAfterDays').style.display = selType === 'after_days' ? 'flex' : 'none';
           });
         });
         sheet.querySelectorAll('[data-wk]').forEach(btn => {
@@ -3386,6 +3473,7 @@
           }
           const estVal = Math.max(1, Number(document.getElementById('inpRtEst').value) || 15);
           const targetVal = document.getElementById('inpRtTarget').value || '';
+          const afterDaysVal = Math.max(1, Number(document.getElementById('inpRtAfterDays')?.value) || 3);
 
           if (isEdit) {
             rt.title = titleVal;
@@ -3394,8 +3482,9 @@
             rt.scheduleType = selType;
             rt.weekdays = Array.from(selDays);
             rt.nthWeeks = Array.from(selWeeks);
+            rt.afterDays = afterDaysVal;
           } else {
-            state.routines.push({
+            const newRt = {
               id: genId('rt'),
               title: titleVal,
               estimate: estVal,
@@ -3403,8 +3492,30 @@
               scheduleType: selType,
               weekdays: Array.from(selDays),
               nthWeeks: Array.from(selWeeks),
+              afterDays: afterDaysVal,
               enabled: true
-            });
+            };
+            state.routines.push(newRt);
+
+            // 新規で「完了N日後」を作った場合、初回分を表示中の日に1件追加しておく
+            if (selType === 'after_days' && state.currentDate >= getTodayStr()) {
+              state.tasks.push({
+                id: genId('tk'),
+                date: state.currentDate,
+                title: newRt.title,
+                status: 'pending',
+                estimate: newRt.estimate,
+                actual: 0,
+                targetTime: newRt.targetTime,
+                startTime: '',
+                endTime: '',
+                startedAtMs: null,
+                baseElapsedSec: 0,
+                comment: '',
+                routineId: newRt.id,
+                isInterruptedPart: false
+              });
+            }
           }
           applyDateTasks(state.currentDate);
           closeModal();
