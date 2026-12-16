@@ -815,6 +815,16 @@
       background-color: var(--surface);
     }
 
+    select.form-control {
+      -webkit-appearance: none;
+      appearance: none;
+      padding-right: 34px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364748B' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+      background-size: 16px 16px;
+    }
+
     .date-picker-trigger {
       appearance: none;
       display: flex;
@@ -1566,7 +1576,7 @@
                  Array.isArray(rt.nthWeeks) &&
                  rt.nthWeeks.includes(nth);
         }
-        // 'after_days' は完了時に次回分を自動生成するため日付一致では生成しない
+        // 'after_days'（完了時生成）および 'irregular'（不定期・手動追加のみ）は日付一致では生成しない
         return false;
       }
 
@@ -1644,7 +1654,7 @@
               changed = true;
             } else {
               const rt = state.routines.find(r => r.id === t.routineId);
-              if (rt && rt.scheduleType === 'after_days') {
+              if (rt && (rt.scheduleType === 'after_days' || rt.scheduleType === 'irregular')) {
                 t.date = realToday;
                 changed = true;
               }
@@ -1831,6 +1841,35 @@
         } else {
           state.tasks.push(taskToPlace);
         }
+      }
+
+      /* ========================================================================
+         ルーチンからタスクを即追加（表示中の日付の未着手タスク先頭に配置）
+         ======================================================================== */
+      function addTaskFromRoutine(rt, targetDate = state.currentDate) {
+        if (!rt) return null;
+        applyDateTasks(targetDate);
+
+        const newTask = {
+          id: genId('tk'),
+          date: targetDate,
+          title: rt.title,
+          status: 'pending',
+          estimate: Math.max(1, Number(rt.estimate) || 15),
+          actual: 0,
+          targetTime: rt.targetTime || '',
+          startTime: '',
+          endTime: '',
+          startedAtMs: null,
+          baseElapsedSec: 0,
+          comment: '',
+          routineId: rt.id,
+          isInterruptedPart: false
+        };
+
+        placeTaskAtPendingHead(newTask, targetDate);
+        saveState();
+        return newTask;
       }
 
       /* ========================================================================
@@ -2561,6 +2600,7 @@
 
       function formatRoutineText(rt) {
         if (rt.scheduleType === 'daily') return '毎日';
+        if (rt.scheduleType === 'irregular') return '不定期';
         if (rt.scheduleType === 'after_days') return `完了${Math.max(1, Number(rt.afterDays) || 1)}日後`;
         const days = (rt.weekdays || []).slice().sort((a, b) => MON_FIRST_ORDER.indexOf(a) - MON_FIRST_ORDER.indexOf(b)).map(d => WEEKDAY_NAMES[d]).join('・') || '未選択';
         if (rt.scheduleType === 'weekly') return `毎週 ${days}`;
@@ -3054,11 +3094,13 @@
           endTime: draftOverride ? draftOverride.endTime : (baseTask.endTime || ''),
           estimate: draftOverride ? draftOverride.estimate : (isEdit ? (baseTask.estimate || 20) : ''),
           actual: draftOverride ? draftOverride.actual : (baseTask.actual || 0),
-          comment: draftOverride ? draftOverride.comment : (baseTask.comment || '')
+          comment: draftOverride ? draftOverride.comment : (baseTask.comment || ''),
+          routineId: draftOverride && draftOverride.routineId !== undefined ? draftOverride.routineId : (baseTask.routineId || '')
         };
 
         const statusLabel = baseTask.status === 'running' ? '実行中' : baseTask.status === 'completed' ? '完了' : '未着手';
         const canPromoteToRoutine = isEdit && !baseTask.routineId;
+        const hasRoutines = !isEdit && state.routines.length > 0;
 
         openModal(`
           <div class="modal-header">
@@ -3069,6 +3111,20 @@
             <button type="button" class="modal-close-btn" id="btnCloseTk">&times;</button>
           </div>
           <div class="modal-body">
+            ${hasRoutines ? `
+              <div class="form-group">
+                <label class="form-label" for="selRoutineTemplate">ルーチンから選ぶ</label>
+                <select id="selRoutineTemplate" class="form-control">
+                  <option value="">選択しない（単発タスク）</option>
+                  ${state.routines.map(r => `
+                    <option value="${esc(r.id)}" ${formValues.routineId === r.id ? 'selected' : ''}>
+                      ${esc(r.title)}（${formatRoutineText(r)} / 見積${r.estimate}分）
+                    </option>
+                  `).join('')}
+                </select>
+              </div>
+            ` : ''}
+
             <div class="form-group">
               <label class="form-label" for="inpTitle">タスク名</label>
               <input type="text" id="inpTitle" class="form-control" value="${esc(formValues.title)}" placeholder="タスク名を入力" />
@@ -3155,6 +3211,25 @@
           </div>
         `);
 
+        let selectedRoutineId = formValues.routineId || null;
+
+        // 新規作成画面：ルーチンから選ぶドロップダウン選択時の自動入力
+        const selRoutineEl = document.getElementById('selRoutineTemplate');
+        selRoutineEl?.addEventListener('change', () => {
+          const pickedId = selRoutineEl.value;
+          if (!pickedId) {
+            selectedRoutineId = null;
+            return;
+          }
+          const pickedRt = state.routines.find(r => r.id === pickedId);
+          if (!pickedRt) return;
+          selectedRoutineId = pickedRt.id;
+          document.getElementById('inpTitle').value = pickedRt.title;
+          document.getElementById('inpEst').value = pickedRt.estimate || 15;
+          document.getElementById('inpTarget').value = pickedRt.targetTime || '';
+          showToast(`「${pickedRt.title}」の内容を入力しました`);
+        });
+
         // 開始時刻の長押し → 直前に終了したタスクの終了時刻を入力
         const fillPrevEndTime = () => {
           const curDateVal = document.getElementById('inpDate').value || state.currentDate;
@@ -3201,7 +3276,8 @@
             endTime: document.getElementById('inpEnd').value,
             estimate: document.getElementById('inpEst').value,
             actual: document.getElementById('inpAct').value,
-            comment: document.getElementById('inpComment').value
+            comment: document.getElementById('inpComment').value,
+            routineId: selectedRoutineId || ''
           };
           openCalendarModal({
             initialDate: currentDraft.date,
@@ -3309,7 +3385,7 @@
               startedAtMs: null,
               baseElapsedSec: actVal * 60,
               comment: commentVal,
-              routineId: null,
+              routineId: selectedRoutineId || null,
               isInterruptedPart: false
             };
 
@@ -3356,6 +3432,9 @@
         let selDays = new Set(rt.weekdays || [1, 2, 3, 4, 5]);
         let selWeeks = new Set(rt.nthWeeks || [1, 2, 3, 4, 5]);
         const initAfterDays = Math.max(1, Number(rt.afterDays) || 3);
+        const targetDateLabel = state.currentDate === getTodayStr()
+          ? '今日のタスクに追加'
+          : `${formatDateShort(state.currentDate)} のタスクに追加`;
 
         openModal(`
           <div class="modal-header">
@@ -3369,6 +3448,11 @@
                 <strong style="font-size:13px; color:var(--accent);">
                   ${stats.count > 0 ? `実行 ${stats.count}回 ／ 平均 ${stats.avgMin}分` : 'まだ完了記録がありません'}
                 </strong>
+              </div>
+              <div>
+                <button type="button" class="btn soft-accent" id="btnAddRoutineToTasks" style="width:100%; height:40px; font-size:13px;">
+                  ${targetDateLabel}
+                </button>
               </div>
             ` : ''}
             <div class="form-group">
@@ -3396,6 +3480,7 @@
                 <button type="button" class="chip-btn ${selType === 'weekly' ? 'selected' : ''}" data-type="weekly">曜日指定</button>
                 <button type="button" class="chip-btn ${selType === 'nth_weekly' ? 'selected' : ''}" data-type="nth_weekly">第1〜第5週</button>
                 <button type="button" class="chip-btn ${selType === 'after_days' ? 'selected' : ''}" data-type="after_days">完了N日後</button>
+                <button type="button" class="chip-btn ${selType === 'irregular' ? 'selected' : ''}" data-type="irregular">不定期</button>
               </div>
             </div>
             <div class="form-group" id="blkWeeks" style="display:${selType === 'nth_weekly' ? 'flex' : 'none'};">
@@ -3418,6 +3503,11 @@
               </div>
               <div style="font-size:11px; color:var(--text-muted);">タスクを完了した日の N日後に次のタスクが自動で追加されます。</div>
             </div>
+            <div class="form-group" id="blkIrregular" style="display:${selType === 'irregular' ? 'flex' : 'none'};">
+              <div style="font-size:12px; color:var(--text-muted); background:var(--bg-base); padding:10px 12px; border-radius:8px; border:1px solid var(--border-color);">
+                日付が変わっても自動では追加されません。必要なときにこの画面または「タスク追加」の「ルーチンから選ぶ」から追加できます。
+              </div>
+            </div>
           </div>
           <div class="modal-footer">
             ${isEdit ? `<button type="button" class="btn danger-ghost" id="btnDelRt">削除</button>` : ''}
@@ -3430,6 +3520,38 @@
 
         document.getElementById('btnCloseRt')?.addEventListener('click', closeModal);
         document.getElementById('btnCancelRt')?.addEventListener('click', closeModal);
+
+        // ルーチン編集モーダルからの「今日のタスクに追加」
+        document.getElementById('btnAddRoutineToTasks')?.addEventListener('click', () => {
+          const titleVal = document.getElementById('inpRtTitle').value.trim();
+          if (!titleVal) {
+            showToast('ルーチン名を入力してください');
+            return;
+          }
+          const estVal = Math.max(1, Number(document.getElementById('inpRtEst').value) || 15);
+          const targetVal = document.getElementById('inpRtTarget').value || '';
+          const afterDaysVal = Math.max(1, Number(document.getElementById('inpRtAfterDays')?.value) || 3);
+
+          rt.title = titleVal;
+          rt.estimate = estVal;
+          rt.targetTime = targetVal;
+          rt.scheduleType = selType;
+          rt.weekdays = Array.from(selDays);
+          rt.nthWeeks = Array.from(selWeeks);
+          rt.afterDays = afterDaysVal;
+
+          const addedDate = state.currentDate;
+          addTaskFromRoutine(rt, addedDate);
+          closeModal();
+          state.activeTab = 'tasks';
+          renderAll();
+          showToast(
+            addedDate === getTodayStr()
+              ? `「${rt.title}」を今日のタスクに追加しました`
+              : `「${rt.title}」を ${formatDateShort(addedDate)} に追加しました`
+          );
+        });
+
         sheet.querySelectorAll('[data-clear]').forEach(btn => {
           btn.addEventListener('click', () => {
             const el = document.getElementById(btn.dataset.clear);
@@ -3443,6 +3565,7 @@
             document.getElementById('blkWeeks').style.display = selType === 'nth_weekly' ? 'flex' : 'none';
             document.getElementById('blkDays').style.display = (selType === 'weekly' || selType === 'nth_weekly') ? 'flex' : 'none';
             document.getElementById('blkAfterDays').style.display = selType === 'after_days' ? 'flex' : 'none';
+            document.getElementById('blkIrregular').style.display = selType === 'irregular' ? 'flex' : 'none';
           });
         });
         sheet.querySelectorAll('[data-wk]').forEach(btn => {
@@ -3497,7 +3620,7 @@
             };
             state.routines.push(newRt);
 
-            // 新規で「完了N日後」を作った場合、初回分を表示中の日に1件追加しておく
+            // 新規で「完了N日後」を作った場合、初回分を表示中の日に1件追加しておく（不定期は自動追加しない）
             if (selType === 'after_days' && state.currentDate >= getTodayStr()) {
               state.tasks.push({
                 id: genId('tk'),
