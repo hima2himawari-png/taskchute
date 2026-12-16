@@ -262,8 +262,6 @@
 
     /* ==========================================================================
        下部5タブ（インデックスカード風デザイン）
-       選択中のタブは上のメイン画面とひと続きの紙のように繋がり、
-       非選択タブの上部のみ境界線で区切る
        ========================================================================== */
     .bottom-nav {
       position: fixed;
@@ -281,7 +279,6 @@
       z-index: 30;
     }
 
-    /* 背面ページの境界線（選択中タブの下に潜り込むベースライン） */
     .bottom-nav::before {
       content: "";
       position: absolute;
@@ -325,7 +322,6 @@
       stroke-linejoin: round;
     }
 
-    /* 選択中のタブ：メイン画面と同じ背景色で上の境界線を覆い隠し、左右と下を枠線で囲む */
     .nav-btn.active {
       background-color: var(--bg-base);
       border-left-color: var(--border-color);
@@ -1576,7 +1572,6 @@
                  Array.isArray(rt.nthWeeks) &&
                  rt.nthWeeks.includes(nth);
         }
-        // 'after_days'（完了時生成）および 'irregular'（不定期・手動追加のみ）は日付一致では生成しない
         return false;
       }
 
@@ -1672,7 +1667,6 @@
         const dt = new Date(y, m - 1, d);
         const realToday = getTodayStr();
 
-        // 過去の日付を表示するときは、すでに記録されたタスクだけを閲覧し、ルーチンを勝手に新規生成しない
         if (targetDateStr >= realToday) {
           state.routines.forEach(rt => {
             if (!doesRoutineMatch(rt, dt)) return;
@@ -1844,7 +1838,7 @@
       }
 
       /* ========================================================================
-         ルーチンからタスクを即追加（表示中の日付の未着手タスク先頭に配置）
+         ルーチンからタスクを即追加
          ======================================================================== */
       function addTaskFromRoutine(rt, targetDate = state.currentDate) {
         if (!rt) return null;
@@ -2248,7 +2242,7 @@
 
           let startX = 0;
           let startY = 0;
-          let mode = null; // 'drag' | 'swipe'
+          let mode = null;
           let moved = false;
           let swipeOffset = 0;
           let longPressTimer = null;
@@ -2825,7 +2819,6 @@
           itemSelector: '.task-row-wrap',
           handleSelector: '.task-body-zone',
           getItemId: (el) => el.dataset.taskId,
-          // 完了済みは完了済み同士、未着手・実行中は未着手・実行中同士で正しく入れ替える
           canSwapWith: (dragEl, targetEl) => dragEl.dataset.taskGroup === targetEl.dataset.taskGroup,
           allowLeftSwipeDelete: true,
           onSwipeDelete: (taskId) => deleteTask(taskId, true),
@@ -3213,7 +3206,6 @@
 
         let selectedRoutineId = formValues.routineId || null;
 
-        // 新規作成画面：ルーチンから選ぶドロップダウン選択時の自動入力
         const selRoutineEl = document.getElementById('selRoutineTemplate');
         selRoutineEl?.addEventListener('change', () => {
           const pickedId = selRoutineEl.value;
@@ -3230,7 +3222,6 @@
           showToast(`「${pickedRt.title}」の内容を入力しました`);
         });
 
-        // 開始時刻の長押し → 直前に終了したタスクの終了時刻を入力
         const fillPrevEndTime = () => {
           const curDateVal = document.getElementById('inpDate').value || state.currentDate;
           const prevEnd = findPreviousEndedTaskTime(curDateVal, taskId);
@@ -3247,7 +3238,6 @@
         bindLongPressAction(document.getElementById('inpStart'), fillPrevEndTime);
         bindLongPressAction(document.querySelector('#grpStartTime .form-label'), fillPrevEndTime);
 
-        // 終了時刻の長押し → 開始時刻＋見積時間から終了時刻を自動入力
         const fillEstimatedEndTime = () => {
           const startStr = document.getElementById('inpStart').value;
           const startMin = timeToMin(startStr);
@@ -3266,7 +3256,6 @@
         bindLongPressAction(document.getElementById('inpEnd'), fillEstimatedEndTime);
         bindLongPressAction(document.querySelector('#grpEndTime .form-label'), fillEstimatedEndTime);
 
-        // 日付ボタンタップで月曜始まりカレンダーモーダルを開く
         document.getElementById('btnPickTaskDate')?.addEventListener('click', () => {
           const currentDraft = {
             title: document.getElementById('inpTitle').value,
@@ -3320,12 +3309,24 @@
           baseTask.targetTime = currentTarget;
           promoteTaskToRoutine(baseTask.id);
         });
+
+        // クリアボタン処理（開始時刻クリア時は終了時刻・実績もリセットしてスタート前状態へ）
         sheet.querySelectorAll('[data-clear]').forEach(btn => {
           btn.addEventListener('click', () => {
-            const el = document.getElementById(btn.dataset.clear);
-            if (el) el.value = '';
+            const targetId = btn.dataset.clear;
+            const el = document.getElementById(targetId);
+            if (!el) return;
+            el.value = '';
+            if (targetId === 'inpStart') {
+              const endEl = document.getElementById('inpEnd');
+              const actEl = document.getElementById('inpAct');
+              if (endEl) endEl.value = '';
+              if (actEl) actEl.value = '0';
+              showToast('開始前状態にリセットしました（「保存する」で確定）');
+            }
           });
         });
+
         document.getElementById('btnDelTk')?.addEventListener('click', () => {
           closeModal();
           deleteTask(baseTask.id, true);
@@ -3348,21 +3349,62 @@
 
           if (isEdit) {
             const prevDate = baseTask.date;
+            const prevStatus = baseTask.status;
+
             baseTask.title = titleVal;
             baseTask.date = dateVal;
             baseTask.estimate = estVal;
-            baseTask.actual = actVal;
-            if (baseTask.status !== 'running') baseTask.baseElapsedSec = actVal * 60;
             baseTask.targetTime = targetVal;
-            baseTask.startTime = startVal;
-            baseTask.endTime = endVal;
             baseTask.comment = commentVal;
 
+            if (!startVal && !endVal) {
+              // 開始時刻・終了時刻がともに空なら「未着手（スタート前）」に完全リセット
+              baseTask.status = 'pending';
+              baseTask.startTime = '';
+              baseTask.endTime = '';
+              baseTask.actual = 0;
+              baseTask.baseElapsedSec = 0;
+              baseTask.startedAtMs = null;
+              baseTask.isInterruptedPart = false;
+            } else if (endVal) {
+              // 終了時刻が入っている場合は「完了」状態にする
+              baseTask.status = 'completed';
+              baseTask.startTime = startVal;
+              baseTask.endTime = endVal;
+              baseTask.actual = actVal;
+              baseTask.baseElapsedSec = actVal * 60;
+              baseTask.startedAtMs = null;
+            } else {
+              // 開始時刻のみ入っていて終了時刻が空の場合は「実行中」にする
+              baseTask.startTime = startVal;
+              baseTask.endTime = '';
+              baseTask.actual = actVal;
+              if (prevStatus !== 'running') {
+                // 他に実行中タスクがあれば止める
+                state.tasks.forEach(t => {
+                  if (t.id !== baseTask.id && t.status === 'running') {
+                    const sec = getElapsedSec(t);
+                    t.baseElapsedSec = sec;
+                    t.actual = Math.max(t.actual, Math.round(sec / 60));
+                    t.startedAtMs = null;
+                    t.status = 'pending';
+                  }
+                });
+                baseTask.status = 'running';
+                baseTask.baseElapsedSec = actVal * 60;
+                baseTask.startedAtMs = Date.now();
+              }
+            }
+
             if (prevDate !== dateVal) {
-              const idx = state.tasks.indexOf(baseTask);
-              if (idx !== -1) {
-                state.tasks.splice(idx, 1);
-                state.tasks.push(baseTask);
+              if (baseTask.status === 'pending' || baseTask.status === 'running') {
+                placeTaskAtPendingHead(baseTask, dateVal);
+              } else {
+                const idx = state.tasks.indexOf(baseTask);
+                if (idx !== -1) {
+                  state.tasks.splice(idx, 1);
+                  state.tasks.push(baseTask);
+                }
               }
               applyDateTasks(dateVal);
               closeModal();
@@ -3371,19 +3413,25 @@
               showToast(`${formatDateShort(dateVal)} に移動しました`);
               return;
             }
+
+            // 完了→未着手（スタート前）に戻したときは未着手タスクの先頭へ配置する
+            if (prevStatus === 'completed' && baseTask.status === 'pending') {
+              placeTaskAtPendingHead(baseTask, dateVal);
+            }
           } else {
+            const initStatus = (!startVal && !endVal) ? 'pending' : (endVal ? 'completed' : 'running');
             const newTask = {
               id: genId('tk'),
               date: dateVal,
               title: titleVal,
-              status: endVal ? 'completed' : 'pending',
+              status: initStatus,
               estimate: estVal,
-              actual: actVal,
+              actual: initStatus === 'pending' ? 0 : actVal,
               targetTime: targetVal,
               startTime: startVal,
               endTime: endVal,
-              startedAtMs: null,
-              baseElapsedSec: actVal * 60,
+              startedAtMs: initStatus === 'running' ? Date.now() : null,
+              baseElapsedSec: initStatus === 'pending' ? 0 : actVal * 60,
               comment: commentVal,
               routineId: selectedRoutineId || null,
               isInterruptedPart: false
@@ -3521,7 +3569,6 @@
         document.getElementById('btnCloseRt')?.addEventListener('click', closeModal);
         document.getElementById('btnCancelRt')?.addEventListener('click', closeModal);
 
-        // ルーチン編集モーダルからの「今日のタスクに追加」
         document.getElementById('btnAddRoutineToTasks')?.addEventListener('click', () => {
           const titleVal = document.getElementById('inpRtTitle').value.trim();
           if (!titleVal) {
@@ -3620,7 +3667,6 @@
             };
             state.routines.push(newRt);
 
-            // 新規で「完了N日後」を作った場合、初回分を表示中の日に1件追加しておく（不定期は自動追加しない）
             if (selType === 'after_days' && state.currentDate >= getTodayStr()) {
               state.tasks.push({
                 id: genId('tk'),
@@ -3691,7 +3737,6 @@
 
       setInterval(() => {
         const realToday = getTodayStr();
-        // 現実の日付が変わった瞬間だけ、自動ロールオーバーと日付追従を実行する（過去日閲覧中は上書きしない）
         if (realToday !== lastCheckedRealDate) {
           const wasViewingYesterday = state.currentDate === lastCheckedRealDate;
           lastCheckedRealDate = realToday;
