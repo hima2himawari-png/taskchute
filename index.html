@@ -575,6 +575,17 @@
       flex-shrink: 0;
     }
 
+    .carryover-tag {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--accent);
+      background-color: var(--accent-soft);
+      padding: 0 6px;
+      border-radius: 4px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
     /* ==========================================================================
        モーダル（ヘッダー＆フッター固定・中央のみスクロール）
        ========================================================================== */
@@ -1373,6 +1384,16 @@
         return h * 60 + m;
       }
 
+      // 開始時刻と終了時刻から実績分を算出（日跨ぎ対応）
+      function calcDiffMin(startStr, endStr) {
+        const s = timeToMin(startStr);
+        const e = timeToMin(endStr);
+        if (s === null || e === null) return null;
+        let diff = e - s;
+        if (diff < 0) diff += 1440;
+        return Math.max(0, diff);
+      }
+
       function minToTime(totalMin) {
         if (totalMin === null || isNaN(totalMin)) return '--:--';
         let mins = Math.round(totalMin);
@@ -1429,17 +1450,46 @@
         currentDate: getTodayStr(),
         tasks: [],
         routines: [],
+        skippedRoutines: {},
         settings: { dayStartTimes: { ...DEFAULT_DAY_START } }
       };
 
       let isInteractingWithList = false;
       let lastCheckedRealDate = getTodayStr();
 
+      function isRoutineSkippedOnDate(dateStr, routineId) {
+        if (!dateStr || !routineId) return false;
+        const arr = state.skippedRoutines && state.skippedRoutines[dateStr];
+        return Array.isArray(arr) && arr.includes(routineId);
+      }
+
+      function markRoutineSkippedOnDate(dateStr, routineId) {
+        if (!dateStr || !routineId) return;
+        if (!state.skippedRoutines) state.skippedRoutines = {};
+        if (!Array.isArray(state.skippedRoutines[dateStr])) {
+          state.skippedRoutines[dateStr] = [];
+        }
+        if (!state.skippedRoutines[dateStr].includes(routineId)) {
+          state.skippedRoutines[dateStr].push(routineId);
+        }
+      }
+
+      function unmarkRoutineSkippedOnDate(dateStr, routineId) {
+        if (!dateStr || !routineId || !state.skippedRoutines) return;
+        const arr = state.skippedRoutines[dateStr];
+        if (!Array.isArray(arr)) return;
+        state.skippedRoutines[dateStr] = arr.filter(id => id !== routineId);
+        if (state.skippedRoutines[dateStr].length === 0) {
+          delete state.skippedRoutines[dateStr];
+        }
+      }
+
       function createInitialData() {
         const today = getTodayStr();
         return {
           activeTab: 'tasks',
           currentDate: today,
+          skippedRoutines: {},
           settings: { dayStartTimes: { ...DEFAULT_DAY_START } },
           routines: [
             {
@@ -1551,6 +1601,7 @@
             currentDate: state.currentDate,
             tasks: state.tasks,
             routines: state.routines,
+            skippedRoutines: state.skippedRoutines || {},
             settings: state.settings
           }));
         } catch (e) {
@@ -1630,6 +1681,7 @@
         };
       }
 
+      // 過去日の未完了タスクを今日へ繰り越す（日跨ぎで実行中runningのタスクは止めずそのまま維持）
       function rolloverPastTasks() {
         const realToday = getTodayStr();
         let changed = false;
@@ -1637,12 +1689,8 @@
         state.tasks.forEach(t => {
           if (t.date < realToday && t.status !== 'completed') {
             if (t.status === 'running') {
-              const sec = getElapsedSec(t);
-              t.baseElapsedSec = sec;
-              t.actual = Math.max(t.actual, Math.round(sec / 60));
-              t.startedAtMs = null;
-              t.status = 'pending';
-              changed = true;
+              // 日跨ぎ実行中は停止せず維持する
+              return;
             }
             if (!t.routineId) {
               t.date = realToday;
@@ -1670,6 +1718,7 @@
         if (targetDateStr >= realToday) {
           state.routines.forEach(rt => {
             if (!doesRoutineMatch(rt, dt)) return;
+            if (isRoutineSkippedOnDate(targetDateStr, rt.id)) return;
             const exists = state.tasks.some(t => t.date === targetDateStr && t.routineId === rt.id);
             if (!exists) {
               state.tasks.push({
@@ -1715,6 +1764,7 @@
             ...r,
             afterDays: Math.max(1, Number(r.afterDays) || 3)
           })) : [];
+          state.skippedRoutines = (p.skippedRoutines && typeof p.skippedRoutines === 'object') ? p.skippedRoutines : {};
           state.settings = {
             dayStartTimes: {
               ...DEFAULT_DAY_START,
@@ -1735,18 +1785,24 @@
       }
 
       /* ========================================================================
-         スケジュール・サマリー計算
+         スケジュール・サマリー計算（日跨ぎ実行中タスクを今日の1番上に表示）
          ======================================================================== */
       function calcSchedule() {
         const now = new Date();
+        const realToday = getTodayStr(now);
         const nowMin = now.getHours() * 60 + now.getMinutes();
         const [y, m, d] = state.currentDate.split('-').map(Number);
         const dt = new Date(y, m - 1, d);
         const dow = dt.getDay();
         const dayStartMin = timeToMin(state.settings.dayStartTimes[dow] || '05:30') ?? 330;
 
-        const dayTasks = state.tasks.filter(t => t.date === state.currentDate);
-        const isToday = state.currentDate === getTodayStr(now);
+        const isToday = state.currentDate === realToday;
+        const ownDayTasks = state.tasks.filter(t => t.date === state.currentDate);
+        const carryoverRunning = isToday
+          ? state.tasks.filter(t => t.date < realToday && t.status === 'running')
+          : [];
+        const dayTasks = [...carryoverRunning, ...ownDayTasks];
+
         let cursorMin = isToday ? Math.max(nowMin, dayStartMin) : dayStartMin;
         let remEstTotal = 0;
         let actualMinTotal = 0;
@@ -1754,6 +1810,7 @@
         let remainingCount = 0;
 
         const items = dayTasks.map(task => {
+          const isCarryoverRunning = isToday && task.date < realToday && task.status === 'running';
           const est = Math.max(1, Number(task.estimate) || 1);
           const elapsedSec = getElapsedSec(task);
           const elapsedMin = Math.floor(elapsedSec / 60);
@@ -1768,7 +1825,9 @@
             pEnd = timeToMin(task.endTime);
           } else if (task.status === 'running') {
             remainingCount++;
-            actualMinTotal += elapsedMin;
+            if (!isCarryoverRunning) {
+              actualMinTotal += elapsedMin;
+            }
             pStart = timeToMin(task.startTime) ?? nowMin;
             const remEst = Math.max(1, est - elapsedMin);
             pEnd = nowMin + remEst;
@@ -1784,7 +1843,7 @@
 
           const targetMin = timeToMin(task.targetTime);
           let overdue = false;
-          if (targetMin !== null && pStart !== null) {
+          if (targetMin !== null && pStart !== null && !isCarryoverRunning) {
             if (pStart > targetMin) overdue = true;
           }
 
@@ -1793,7 +1852,8 @@
             elapsedSec,
             startStr: pStart !== null ? minToTime(pStart) : '--:--',
             endStr: pEnd !== null ? minToTime(pEnd) : '--:--',
-            overdue
+            overdue,
+            isCarryoverRunning
           };
         });
 
@@ -1810,7 +1870,7 @@
       }
 
       /* ========================================================================
-         完了済みタスクのすぐ真下（＝未着手タスクの先頭）に配置するヘルパー
+         完了済み・実行中タスクのすぐ真下（＝未着手タスクの先頭）に配置するヘルパー
          ======================================================================== */
       function placeTaskAtPendingHead(taskToPlace, targetDate) {
         const existingIdx = state.tasks.indexOf(taskToPlace);
@@ -1819,17 +1879,19 @@
         }
         taskToPlace.date = targetDate;
 
-        let lastCompletedIdx = -1;
+        let lastActiveOrDoneIdx = -1;
         let firstDateTaskIdx = -1;
         state.tasks.forEach((t, idx) => {
           if (t.date === targetDate) {
             if (firstDateTaskIdx === -1) firstDateTaskIdx = idx;
-            if (t.status === 'completed') lastCompletedIdx = idx;
+            if (t.status === 'completed' || t.status === 'running') {
+              lastActiveOrDoneIdx = idx;
+            }
           }
         });
 
-        if (lastCompletedIdx !== -1) {
-          state.tasks.splice(lastCompletedIdx + 1, 0, taskToPlace);
+        if (lastActiveOrDoneIdx !== -1) {
+          state.tasks.splice(lastActiveOrDoneIdx + 1, 0, taskToPlace);
         } else if (firstDateTaskIdx !== -1) {
           state.tasks.splice(firstDateTaskIdx, 0, taskToPlace);
         } else {
@@ -1842,6 +1904,7 @@
          ======================================================================== */
       function addTaskFromRoutine(rt, targetDate = state.currentDate) {
         if (!rt) return null;
+        unmarkRoutineSkippedOnDate(targetDate, rt.id);
         applyDateTasks(targetDate);
 
         const newTask = {
@@ -2029,11 +2092,16 @@
         const now = new Date();
         const nowStr = minToTime(now.getHours() * 60 + now.getMinutes());
         const sec = getElapsedSec(target);
-        const mins = Math.max(1, Math.round(sec / 60));
+        const startStr = target.startTime || nowStr;
+        const isCarryover = target.date < getTodayStr(now);
+        const diffMins = calcDiffMin(startStr, nowStr);
+        const mins = isCarryover && diffMins !== null
+          ? Math.max(1, diffMins)
+          : Math.max(1, Math.round(sec / 60));
 
-        if (!target.startTime) target.startTime = nowStr;
+        target.startTime = startStr;
         target.endTime = nowStr;
-        target.baseElapsedSec = sec;
+        target.baseElapsedSec = mins * 60;
         target.actual = mins;
         target.startedAtMs = null;
         target.status = 'completed';
@@ -2042,7 +2110,9 @@
 
         saveState();
         renderAll();
-        if (nextScheduledDate) {
+        if (isCarryover) {
+          showToast(`${formatDateShort(target.date)} の記録として完了しました（${fmtMin(mins)}）`);
+        } else if (nextScheduledDate) {
           showToast(`次回分を ${formatDateShort(nextScheduledDate)} に登録しました`);
         }
       }
@@ -2050,7 +2120,11 @@
       function deleteTask(taskId, showMsg = true) {
         const idx = state.tasks.findIndex(t => t.id === taskId);
         if (idx === -1) return;
-        const title = state.tasks[idx].title;
+        const task = state.tasks[idx];
+        const title = task.title;
+        if (task.routineId && task.date) {
+          markRoutineSkippedOnDate(task.date, task.routineId);
+        }
         state.tasks.splice(idx, 1);
         saveState();
         renderAll();
@@ -2493,7 +2567,7 @@
         }
 
         let html = `<div class="task-list" id="taskList">`;
-        schedule.items.forEach(({ task, elapsedSec, startStr, endStr, overdue }) => {
+        schedule.items.forEach(({ task, elapsedSec, startStr, endStr, overdue, isCarryoverRunning }) => {
           const isRunning = task.status === 'running';
           const isCompleted = task.status === 'completed';
 
@@ -2527,6 +2601,7 @@
                   <div class="task-title">${esc(task.title)}</div>
                   <div class="task-meta-row">
                     <span class="time-range-badge ${overdue ? 'overdue' : ''}">${timeText}</span>
+                    ${isCarryoverRunning ? `<span class="carryover-tag">${formatDateShort(task.date)}から実行中</span>` : ''}
                     ${task.targetTime ? `<span class="target-badge ${overdue ? 'overdue' : ''}">目標 ${esc(task.targetTime)}</span>` : ''}
                     <span class="duration-pill">${durText}</span>
                     ${task.isInterruptedPart ? `<span class="interrupted-tag">中断引継</span>` : ''}
@@ -2724,6 +2799,7 @@
             exportedAt: new Date().toISOString(),
             tasks: state.tasks,
             routines: state.routines,
+            skippedRoutines: state.skippedRoutines || {},
             settings: state.settings
           }, null, 2);
           const blob = new Blob([payload], { type: 'application/json' });
@@ -2755,6 +2831,7 @@
               }
               state.tasks = parsed.tasks;
               state.routines = parsed.routines;
+              state.skippedRoutines = (parsed.skippedRoutines && typeof parsed.skippedRoutines === 'object') ? parsed.skippedRoutines : {};
               if (parsed.settings && parsed.settings.dayStartTimes) {
                 state.settings.dayStartTimes = { ...DEFAULT_DAY_START, ...parsed.settings.dayStartTimes };
               }
@@ -3178,7 +3255,7 @@
               </div>
               <div class="form-group">
                 <label class="form-label" for="inpAct">実績時間（分）</label>
-                <input type="number" id="inpAct" class="form-control" min="0" max="600" inputmode="numeric" value="${formValues.actual}" />
+                <input type="number" id="inpAct" class="form-control" min="0" max="1440" inputmode="numeric" value="${formValues.actual}" />
               </div>
             </div>
 
@@ -3206,6 +3283,23 @@
 
         let selectedRoutineId = formValues.routineId || null;
 
+        // 開始・終了時刻の変更に合わせて実績時間（分）を自動再計算
+        const startInpEl = document.getElementById('inpStart');
+        const endInpEl = document.getElementById('inpEnd');
+        const actInpEl = document.getElementById('inpAct');
+        function syncActualFromTimes() {
+          const sVal = startInpEl?.value || '';
+          const eVal = endInpEl?.value || '';
+          if (sVal && eVal) {
+            const diff = calcDiffMin(sVal, eVal);
+            if (diff !== null && actInpEl) {
+              actInpEl.value = String(diff);
+            }
+          }
+        }
+        startInpEl?.addEventListener('change', syncActualFromTimes);
+        endInpEl?.addEventListener('change', syncActualFromTimes);
+
         const selRoutineEl = document.getElementById('selRoutineTemplate');
         selRoutineEl?.addEventListener('change', () => {
           const pickedId = selRoutineEl.value;
@@ -3229,17 +3323,17 @@
             showToast('直前に終了したタスクの時刻がありません');
             return;
           }
-          const startInp = document.getElementById('inpStart');
-          if (startInp) {
-            startInp.value = prevEnd;
+          if (startInpEl) {
+            startInpEl.value = prevEnd;
+            syncActualFromTimes();
             showToast(`直前の終了時刻（${prevEnd}）を入力しました`);
           }
         };
-        bindLongPressAction(document.getElementById('inpStart'), fillPrevEndTime);
+        bindLongPressAction(startInpEl, fillPrevEndTime);
         bindLongPressAction(document.querySelector('#grpStartTime .form-label'), fillPrevEndTime);
 
         const fillEstimatedEndTime = () => {
-          const startStr = document.getElementById('inpStart').value;
+          const startStr = startInpEl?.value || '';
           const startMin = timeToMin(startStr);
           if (startMin === null) {
             showToast('先に開始時刻を入力してください');
@@ -3247,13 +3341,13 @@
           }
           const estVal = Math.max(1, Number(document.getElementById('inpEst').value) || 20);
           const endStr = minToTime(startMin + estVal);
-          const endInp = document.getElementById('inpEnd');
-          if (endInp) {
-            endInp.value = endStr;
+          if (endInpEl) {
+            endInpEl.value = endStr;
+            syncActualFromTimes();
             showToast(`見積時間（${estVal}分）後の ${endStr} を入力しました`);
           }
         };
-        bindLongPressAction(document.getElementById('inpEnd'), fillEstimatedEndTime);
+        bindLongPressAction(endInpEl, fillEstimatedEndTime);
         bindLongPressAction(document.querySelector('#grpEndTime .form-label'), fillEstimatedEndTime);
 
         document.getElementById('btnPickTaskDate')?.addEventListener('click', () => {
@@ -3310,7 +3404,7 @@
           promoteTaskToRoutine(baseTask.id);
         });
 
-        // クリアボタン処理（開始時刻クリア時は終了時刻・実績もリセットしてスタート前状態へ）
+        // クリアボタン処理（開始時刻クリア時は終了・実績もリセット／終了時刻クリア時は実績もリセット）
         sheet.querySelectorAll('[data-clear]').forEach(btn => {
           btn.addEventListener('click', () => {
             const targetId = btn.dataset.clear;
@@ -3318,11 +3412,12 @@
             if (!el) return;
             el.value = '';
             if (targetId === 'inpStart') {
-              const endEl = document.getElementById('inpEnd');
-              const actEl = document.getElementById('inpAct');
-              if (endEl) endEl.value = '';
-              if (actEl) actEl.value = '0';
+              if (endInpEl) endInpEl.value = '';
+              if (actInpEl) actInpEl.value = '0';
               showToast('開始前状態にリセットしました（「保存する」で確定）');
+            } else if (targetId === 'inpEnd') {
+              if (actInpEl) actInpEl.value = '0';
+              showToast('終了時刻と実績をリセットしました（「保存する」で確定）');
             }
           });
         });
@@ -3341,11 +3436,16 @@
           const dateVal = document.getElementById('inpDate').value || state.currentDate;
           const estRaw = document.getElementById('inpEst').value.trim();
           const estVal = Math.max(1, Number(estRaw) || 20);
-          const actVal = Math.max(0, Number(document.getElementById('inpAct').value) || 0);
+          const actRaw = Number(document.getElementById('inpAct').value) || 0;
           const targetVal = document.getElementById('inpTarget').value || '';
           const startVal = document.getElementById('inpStart').value || '';
           const endVal = document.getElementById('inpEnd').value || '';
           const commentVal = document.getElementById('inpComment').value || '';
+
+          // 開始・終了時刻が両方入っていれば保存時も念のため差分を再確認
+          const actVal = (startVal && endVal)
+            ? (calcDiffMin(startVal, endVal) ?? Math.max(0, actRaw))
+            : Math.max(0, actRaw);
 
           if (isEdit) {
             const prevDate = baseTask.date;
@@ -3358,7 +3458,6 @@
             baseTask.comment = commentVal;
 
             if (!startVal && !endVal) {
-              // 開始時刻・終了時刻がともに空なら「未着手（スタート前）」に完全リセット
               baseTask.status = 'pending';
               baseTask.startTime = '';
               baseTask.endTime = '';
@@ -3367,7 +3466,6 @@
               baseTask.startedAtMs = null;
               baseTask.isInterruptedPart = false;
             } else if (endVal) {
-              // 終了時刻が入っている場合は「完了」状態にする
               baseTask.status = 'completed';
               baseTask.startTime = startVal;
               baseTask.endTime = endVal;
@@ -3375,12 +3473,10 @@
               baseTask.baseElapsedSec = actVal * 60;
               baseTask.startedAtMs = null;
             } else {
-              // 開始時刻のみ入っていて終了時刻が空の場合は「実行中」にする
               baseTask.startTime = startVal;
               baseTask.endTime = '';
               baseTask.actual = actVal;
               if (prevStatus !== 'running') {
-                // 他に実行中タスクがあれば止める
                 state.tasks.forEach(t => {
                   if (t.id !== baseTask.id && t.status === 'running') {
                     const sec = getElapsedSec(t);
@@ -3414,11 +3510,13 @@
               return;
             }
 
-            // 完了→未着手（スタート前）に戻したときは未着手タスクの先頭へ配置する
             if (prevStatus === 'completed' && baseTask.status === 'pending') {
               placeTaskAtPendingHead(baseTask, dateVal);
             }
           } else {
+            if (selectedRoutineId) {
+              unmarkRoutineSkippedOnDate(dateVal, selectedRoutineId);
+            }
             const initStatus = (!startVal && !endVal) ? 'pending' : (endVal ? 'completed' : 'running');
             const newTask = {
               id: genId('tk'),
