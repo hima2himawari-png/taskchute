@@ -1394,6 +1394,20 @@
         return Math.max(0, diff);
       }
 
+      // 日付＋HH:MM からタイムスタンプを逆算（開始時刻を書き換えたときのタイマー同期用）
+      function calcStartMsFromDateAndTime(dateStr, timeStr) {
+        if (!dateStr || !timeStr || !timeStr.includes(':')) return null;
+        const [y, m, d] = dateStr.split('-').map(Number);
+        const [hh, mm] = timeStr.split(':').map(Number);
+        if ([y, m, d, hh, mm].some(n => Number.isNaN(n))) return null;
+        const dt = new Date(y, m - 1, d, hh, mm, 0, 0);
+        // 深夜跨ぎ（例: 開始23:30で現在00:20）の補正
+        if (dt.getTime() - Date.now() > 12 * 3600 * 1000) {
+          dt.setDate(dt.getDate() - 1);
+        }
+        return dt.getTime();
+      }
+
       function minToTime(totalMin) {
         if (totalMin === null || isNaN(totalMin)) return '--:--';
         let mins = Math.round(totalMin);
@@ -1689,7 +1703,6 @@
         state.tasks.forEach(t => {
           if (t.date < realToday && t.status !== 'completed') {
             if (t.status === 'running') {
-              // 日跨ぎ実行中は停止せず維持する
               return;
             }
             if (!t.routineId) {
@@ -2095,7 +2108,8 @@
         const startStr = target.startTime || nowStr;
         const isCarryover = target.date < getTodayStr(now);
         const diffMins = calcDiffMin(startStr, nowStr);
-        const mins = isCarryover && diffMins !== null
+        // 開始〜終了の差分が取れたらそれを優先し、取れない場合のみ経過秒数から算出
+        const mins = diffMins !== null
           ? Math.max(1, diffMins)
           : Math.max(1, Math.round(sec / 60));
 
@@ -3450,6 +3464,7 @@
           if (isEdit) {
             const prevDate = baseTask.date;
             const prevStatus = baseTask.status;
+            const prevStartTime = baseTask.startTime || '';
 
             baseTask.title = titleVal;
             baseTask.date = dateVal;
@@ -3476,6 +3491,9 @@
               baseTask.startTime = startVal;
               baseTask.endTime = '';
               baseTask.actual = actVal;
+
+              const startMs = startVal ? calcStartMsFromDateAndTime(dateVal, startVal) : null;
+
               if (prevStatus !== 'running') {
                 state.tasks.forEach(t => {
                   if (t.id !== baseTask.id && t.status === 'running') {
@@ -3487,8 +3505,17 @@
                   }
                 });
                 baseTask.status = 'running';
-                baseTask.baseElapsedSec = actVal * 60;
-                baseTask.startedAtMs = Date.now();
+                if (startMs !== null) {
+                  baseTask.baseElapsedSec = 0;
+                  baseTask.startedAtMs = startMs;
+                } else {
+                  baseTask.baseElapsedSec = actVal * 60;
+                  baseTask.startedAtMs = Date.now();
+                }
+              } else if (startMs !== null && (prevStartTime !== startVal || prevDate !== dateVal)) {
+                // 実行中でも開始時刻（または日付）が書き換えられたらタイマー基準を合わせる
+                baseTask.baseElapsedSec = 0;
+                baseTask.startedAtMs = startMs;
               }
             }
 
@@ -3518,6 +3545,9 @@
               unmarkRoutineSkippedOnDate(dateVal, selectedRoutineId);
             }
             const initStatus = (!startVal && !endVal) ? 'pending' : (endVal ? 'completed' : 'running');
+            const initStartMs = initStatus === 'running'
+              ? (startVal ? (calcStartMsFromDateAndTime(dateVal, startVal) ?? Date.now()) : Date.now())
+              : null;
             const newTask = {
               id: genId('tk'),
               date: dateVal,
@@ -3528,7 +3558,7 @@
               targetTime: targetVal,
               startTime: startVal,
               endTime: endVal,
-              startedAtMs: initStatus === 'running' ? Date.now() : null,
+              startedAtMs: initStartMs,
               baseElapsedSec: initStatus === 'pending' ? 0 : actVal * 60,
               comment: commentVal,
               routineId: selectedRoutineId || null,
