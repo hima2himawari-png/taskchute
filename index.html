@@ -1401,7 +1401,6 @@
         const [hh, mm] = timeStr.split(':').map(Number);
         if ([y, m, d, hh, mm].some(n => Number.isNaN(n))) return null;
         const dt = new Date(y, m - 1, d, hh, mm, 0, 0);
-        // 深夜跨ぎ（例: 開始23:30で現在00:20）の補正
         if (dt.getTime() - Date.now() > 12 * 3600 * 1000) {
           dt.setDate(dt.getDate() - 1);
         }
@@ -1543,6 +1542,7 @@
           tasks: [
             {
               id: 'tk_1',
+              seriesId: 'sr_1',
               date: today,
               title: '朝の白湯・ストレッチ',
               status: 'completed',
@@ -1559,6 +1559,7 @@
             },
             {
               id: 'tk_2',
+              seriesId: 'sr_2',
               date: today,
               title: 'トイレ・小休憩',
               status: 'completed',
@@ -1575,6 +1576,7 @@
             },
             {
               id: 'tk_3',
+              seriesId: 'sr_3',
               date: today,
               title: '今日のスケジュール確認',
               status: 'pending',
@@ -1591,6 +1593,7 @@
             },
             {
               id: 'tk_4',
+              seriesId: 'sr_4',
               date: today,
               title: '資料まとめ・連絡返信',
               status: 'pending',
@@ -1656,6 +1659,7 @@
 
         state.tasks.push({
           id: genId('tk'),
+          seriesId: genId('sr'),
           date: nextDate,
           title: rt.title,
           status: 'pending',
@@ -1681,14 +1685,25 @@
         return Math.max(0, sec);
       }
 
+      // 中断引継は同じ seriesId としてまとめ、回数カウントを1回に維持する
       function getRoutineStats(rt) {
         const matched = state.tasks.filter(t =>
           t.status === 'completed' &&
           (t.routineId === rt.id || (!t.routineId && t.title === rt.title))
         );
-        const count = matched.length;
-        if (count === 0) return { count: 0, avgMin: 0 };
-        const totalMin = matched.reduce((sum, t) => sum + (Number(t.actual) || Math.round((t.baseElapsedSec || 0) / 60)), 0);
+        if (matched.length === 0) return { count: 0, avgMin: 0 };
+
+        const groups = new Map();
+        matched.forEach(t => {
+          const key = t.seriesId || t.id;
+          const mins = Number(t.actual) || Math.round((t.baseElapsedSec || 0) / 60);
+          groups.set(key, (groups.get(key) || 0) + mins);
+        });
+
+        const count = groups.size;
+        let totalMin = 0;
+        groups.forEach(m => { totalMin += m; });
+
         return {
           count,
           avgMin: Math.round(totalMin / count)
@@ -1736,6 +1751,7 @@
             if (!exists) {
               state.tasks.push({
                 id: genId('tk'),
+                seriesId: genId('sr'),
                 date: targetDateStr,
                 title: rt.title,
                 status: 'pending',
@@ -1770,6 +1786,7 @@
           state.currentDate = p.currentDate || getTodayStr();
           state.tasks = Array.isArray(p.tasks) ? p.tasks.map(t => ({
             ...t,
+            seriesId: t.seriesId || t.id,
             comment: t.comment !== undefined ? t.comment : (t.note || ''),
             isInterruptedPart: !!t.isInterruptedPart
           })) : [];
@@ -1922,6 +1939,7 @@
 
         const newTask = {
           id: genId('tk'),
+          seriesId: genId('sr'),
           date: targetDate,
           title: rt.title,
           status: 'pending',
@@ -1943,7 +1961,7 @@
       }
 
       /* ========================================================================
-         タスク実行・中断コピー・完了済み再実行・削除
+         タスク実行・中断引継・完了済みコピー開始・削除
          ======================================================================== */
       function startTask(taskId) {
         const now = new Date();
@@ -1966,6 +1984,8 @@
         if (runningTask) {
           const sec = getElapsedSec(runningTask);
           const actualMins = Math.max(1, Math.round(sec / 60));
+          const sharedSeriesId = runningTask.seriesId || genId('sr');
+          runningTask.seriesId = sharedSeriesId;
 
           if (!runningTask.startTime) runningTask.startTime = nowStr;
           runningTask.endTime = nowStr;
@@ -1978,22 +1998,24 @@
           const remEst = Math.max(1, (Number(runningTask.estimate) || 15) - actualMins);
           interruptedCopy = {
             id: genId('tk'),
+            seriesId: sharedSeriesId, // 中断引継は同じシリーズID（回数カウントは1回）
             date: runningTask.date,
             title: runningTask.title,
             status: 'pending',
             estimate: remEst,
-            actual: actualMins,
+            actual: 0,                // 二重計上防止のため新ブロックは0から計測
             targetTime: runningTask.targetTime || '',
             startTime: '',
             endTime: '',
             startedAtMs: null,
-            baseElapsedSec: sec,
+            baseElapsedSec: 0,        // 二重計上防止
             comment: runningTask.comment || '',
             routineId: runningTask.routineId || null,
             isInterruptedPart: true
           };
         }
 
+        if (!target.seriesId) target.seriesId = genId('sr');
         placeTaskAtPendingHead(target, realToday);
         if (!target.startTime) target.startTime = nowStr;
         target.endTime = '';
@@ -2013,7 +2035,7 @@
         renderAll();
 
         if (interruptedCopy) {
-          showToast(`「${runningTask.title}」を中断し、下にコピーしました`);
+          showToast(`「${runningTask.title}」を中断し、下に引き継ぎました`);
         } else if (movedFromOtherDay) {
           showToast(`今日に移動して「${target.title}」を開始しました`);
         }
@@ -2037,6 +2059,9 @@
         if (runningTask) {
           const sec = getElapsedSec(runningTask);
           const actualMins = Math.max(1, Math.round(sec / 60));
+          const sharedSeriesId = runningTask.seriesId || genId('sr');
+          runningTask.seriesId = sharedSeriesId;
+
           if (!runningTask.startTime) runningTask.startTime = nowStr;
           runningTask.endTime = nowStr;
           runningTask.baseElapsedSec = sec;
@@ -2047,16 +2072,17 @@
 
           interruptedCopy = {
             id: genId('tk'),
+            seriesId: sharedSeriesId, // 中断引継は同じシリーズID
             date: runningTask.date,
             title: runningTask.title,
             status: 'pending',
             estimate: Math.max(1, (Number(runningTask.estimate) || 15) - actualMins),
-            actual: actualMins,
+            actual: 0,                // 二重計上防止
             targetTime: runningTask.targetTime || '',
             startTime: '',
             endTime: '',
             startedAtMs: null,
-            baseElapsedSec: sec,
+            baseElapsedSec: 0,        // 二重計上防止
             comment: runningTask.comment || '',
             routineId: runningTask.routineId || null,
             isInterruptedPart: true
@@ -2065,6 +2091,7 @@
 
         const clonedRunning = {
           id: genId('tk'),
+          seriesId: genId('sr'),      // コピーは別シリーズID（別カウント＋1回）
           date: realToday,
           title: source.title,
           status: 'running',
@@ -2108,7 +2135,6 @@
         const startStr = target.startTime || nowStr;
         const isCarryover = target.date < getTodayStr(now);
         const diffMins = calcDiffMin(startStr, nowStr);
-        // 開始〜終了の差分が取れたらそれを優先し、取れない場合のみ経過秒数から算出
         const mins = diffMins !== null
           ? Math.max(1, diffMins)
           : Math.max(1, Math.round(sec / 60));
@@ -2843,7 +2869,7 @@
                 showToast('バックアップ形式が正しくありません');
                 return;
               }
-              state.tasks = parsed.tasks;
+              state.tasks = parsed.tasks.map(t => ({ ...t, seriesId: t.seriesId || t.id }));
               state.routines = parsed.routines;
               state.skippedRoutines = (parsed.skippedRoutines && typeof parsed.skippedRoutines === 'object') ? parsed.skippedRoutines : {};
               if (parsed.settings && parsed.settings.dayStartTimes) {
@@ -3297,7 +3323,6 @@
 
         let selectedRoutineId = formValues.routineId || null;
 
-        // 開始・終了時刻の変更に合わせて実績時間（分）を自動再計算
         const startInpEl = document.getElementById('inpStart');
         const endInpEl = document.getElementById('inpEnd');
         const actInpEl = document.getElementById('inpAct');
@@ -3418,7 +3443,6 @@
           promoteTaskToRoutine(baseTask.id);
         });
 
-        // クリアボタン処理（開始時刻クリア時は終了・実績もリセット／終了時刻クリア時は実績もリセット）
         sheet.querySelectorAll('[data-clear]').forEach(btn => {
           btn.addEventListener('click', () => {
             const targetId = btn.dataset.clear;
@@ -3456,7 +3480,6 @@
           const endVal = document.getElementById('inpEnd').value || '';
           const commentVal = document.getElementById('inpComment').value || '';
 
-          // 開始・終了時刻が両方入っていれば保存時も念のため差分を再確認
           const actVal = (startVal && endVal)
             ? (calcDiffMin(startVal, endVal) ?? Math.max(0, actRaw))
             : Math.max(0, actRaw);
@@ -3471,6 +3494,7 @@
             baseTask.estimate = estVal;
             baseTask.targetTime = targetVal;
             baseTask.comment = commentVal;
+            if (!baseTask.seriesId) baseTask.seriesId = genId('sr');
 
             if (!startVal && !endVal) {
               baseTask.status = 'pending';
@@ -3513,7 +3537,6 @@
                   baseTask.startedAtMs = Date.now();
                 }
               } else if (startMs !== null && (prevStartTime !== startVal || prevDate !== dateVal)) {
-                // 実行中でも開始時刻（または日付）が書き換えられたらタイマー基準を合わせる
                 baseTask.baseElapsedSec = 0;
                 baseTask.startedAtMs = startMs;
               }
@@ -3550,6 +3573,7 @@
               : null;
             const newTask = {
               id: genId('tk'),
+              seriesId: genId('sr'),
               date: dateVal,
               title: titleVal,
               status: initStatus,
@@ -3798,6 +3822,7 @@
             if (selType === 'after_days' && state.currentDate >= getTodayStr()) {
               state.tasks.push({
                 id: genId('tk'),
+                seriesId: genId('sr'),
                 date: state.currentDate,
                 title: newRt.title,
                 status: 'pending',
