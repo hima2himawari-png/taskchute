@@ -1433,6 +1433,22 @@
         return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
       }
 
+      // 分入力欄のライブ換算プレビュー更新（60分以上のときだけ表示）
+      function bindEstimatePreview(inputEl, previewEl) {
+        if (!inputEl || !previewEl) return;
+        const update = () => {
+          const val = Number(inputEl.value);
+          if (!Number.isNaN(val) && val >= 60) {
+            previewEl.textContent = `= ${fmtMin(val)}`;
+          } else {
+            previewEl.textContent = '';
+          }
+        };
+        update();
+        inputEl.addEventListener('input', update);
+        inputEl.addEventListener('change', update);
+      }
+
       function getNthWeek(dt) {
         return Math.floor((dt.getDate() - 1) / 7) + 1;
       }
@@ -2004,7 +2020,7 @@
             status: 'pending',
             estimate: remEst,
             actual: 0,                // 二重計上防止のため新ブロックは0から計測
-            targetTime: runningTask.targetTime || '',
+            targetTime: '',           // 引継ぎ後のタスクは目標時刻をクリア（赤警告防止）
             startTime: '',
             endTime: '',
             startedAtMs: null,
@@ -2078,7 +2094,7 @@
             status: 'pending',
             estimate: Math.max(1, (Number(runningTask.estimate) || 15) - actualMins),
             actual: 0,                // 二重計上防止
-            targetTime: runningTask.targetTime || '',
+            targetTime: '',           // 引継ぎ後のタスクは目標時刻をクリア（赤警告防止）
             startTime: '',
             endTime: '',
             startedAtMs: null,
@@ -2623,10 +2639,10 @@
             : `${startStr} - ${endStr}`;
 
           const durText = isCompleted
-            ? `実績 ${task.actual}分`
+            ? `実績 ${fmtMin(task.actual)}`
             : isRunning
-              ? `${fmtClock(elapsedSec)} / 見積 ${task.estimate}分`
-              : (task.actual > 0 ? `実績 ${task.actual}分 / 残見積 ${task.estimate}分` : `見積 ${task.estimate}分`);
+              ? `${fmtClock(elapsedSec)} / 見積 ${fmtMin(task.estimate)}`
+              : (task.actual > 0 ? `実績 ${fmtMin(task.actual)} / 残見積 ${fmtMin(task.estimate)}` : `見積 ${fmtMin(task.estimate)}`);
 
           const isAdhoc = !task.routineId && !task.isInterruptedPart;
 
@@ -2679,7 +2695,7 @@
           if (task.status === 'running') {
             const pillEl = card.querySelector('.duration-pill');
             if (pillEl) {
-              pillEl.textContent = `${fmtClock(elapsedSec)} / 見積 ${task.estimate}分`;
+              pillEl.textContent = `${fmtClock(elapsedSec)} / 見積 ${fmtMin(task.estimate)}`;
             }
           }
         });
@@ -2732,7 +2748,7 @@
           html += state.routines.map(rt => {
             const st = getRoutineStats(rt);
             const statTag = st.count > 0
-              ? `<span class="stat-pill">実績 ${st.count}回 / 平均${st.avgMin}分</span>`
+              ? `<span class="stat-pill">実績 ${st.count}回 / 平均${fmtMin(st.avgMin)}</span>`
               : `<span class="duration-pill">実績なし</span>`;
             return `
               <div class="routine-row-wrap" data-rt-row-id="${rt.id}">
@@ -2742,7 +2758,7 @@
                       <div class="routine-title">${esc(rt.title)}</div>
                       <div class="routine-sub">
                         <span class="duration-pill">${formatRoutineText(rt)}</span>
-                        <span class="duration-pill">見積 ${rt.estimate}分</span>
+                        <span class="duration-pill">見積 ${fmtMin(rt.estimate)}</span>
                         ${statTag}
                         ${rt.targetTime ? `<span class="target-badge">目標 ${esc(rt.targetTime)}</span>` : ''}
                       </div>
@@ -3228,7 +3244,7 @@
                   <option value="">選択しない（単発タスク）</option>
                   ${state.routines.map(r => `
                     <option value="${esc(r.id)}" ${formValues.routineId === r.id ? 'selected' : ''}>
-                      ${esc(r.title)}（${formatRoutineText(r)} / 見積${r.estimate}分）
+                      ${esc(r.title)}（${formatRoutineText(r)} / 見積${fmtMin(r.estimate)}）
                     </option>
                   `).join('')}
                 </select>
@@ -3290,11 +3306,17 @@
 
             <div class="form-row-2">
               <div class="form-group">
-                <label class="form-label" for="inpEst">見積時間（分）</label>
+                <label class="form-label" for="inpEst">
+                  <span>見積時間（分）</span>
+                  <span class="label-hint" id="previewEst"></span>
+                </label>
                 <input type="number" id="inpEst" class="form-control" min="1" max="600" inputmode="numeric" value="${formValues.estimate}" placeholder="20" />
               </div>
               <div class="form-group">
-                <label class="form-label" for="inpAct">実績時間（分）</label>
+                <label class="form-label" for="inpAct">
+                  <span>実績時間（分）</span>
+                  <span class="label-hint" id="previewAct"></span>
+                </label>
                 <input type="number" id="inpAct" class="form-control" min="0" max="1440" inputmode="numeric" value="${formValues.actual}" />
               </div>
             </div>
@@ -3325,7 +3347,12 @@
 
         const startInpEl = document.getElementById('inpStart');
         const endInpEl = document.getElementById('inpEnd');
+        const estInpEl = document.getElementById('inpEst');
         const actInpEl = document.getElementById('inpAct');
+
+        bindEstimatePreview(estInpEl, document.getElementById('previewEst'));
+        bindEstimatePreview(actInpEl, document.getElementById('previewAct'));
+
         function syncActualFromTimes() {
           const sVal = startInpEl?.value || '';
           const eVal = endInpEl?.value || '';
@@ -3333,6 +3360,7 @@
             const diff = calcDiffMin(sVal, eVal);
             if (diff !== null && actInpEl) {
               actInpEl.value = String(diff);
+              actInpEl.dispatchEvent(new Event('input'));
             }
           }
         }
@@ -3350,7 +3378,10 @@
           if (!pickedRt) return;
           selectedRoutineId = pickedRt.id;
           document.getElementById('inpTitle').value = pickedRt.title;
-          document.getElementById('inpEst').value = pickedRt.estimate || 15;
+          if (estInpEl) {
+            estInpEl.value = pickedRt.estimate || 15;
+            estInpEl.dispatchEvent(new Event('input'));
+          }
           document.getElementById('inpTarget').value = pickedRt.targetTime || '';
           showToast(`「${pickedRt.title}」の内容を入力しました`);
         });
@@ -3378,12 +3409,12 @@
             showToast('先に開始時刻を入力してください');
             return;
           }
-          const estVal = Math.max(1, Number(document.getElementById('inpEst').value) || 20);
+          const estVal = Math.max(1, Number(estInpEl?.value) || 20);
           const endStr = minToTime(startMin + estVal);
           if (endInpEl) {
             endInpEl.value = endStr;
             syncActualFromTimes();
-            showToast(`見積時間（${estVal}分）後の ${endStr} を入力しました`);
+            showToast(`見積時間（${fmtMin(estVal)}）後の ${endStr} を入力しました`);
           }
         };
         bindLongPressAction(endInpEl, fillEstimatedEndTime);
@@ -3451,10 +3482,16 @@
             el.value = '';
             if (targetId === 'inpStart') {
               if (endInpEl) endInpEl.value = '';
-              if (actInpEl) actInpEl.value = '0';
+              if (actInpEl) {
+                actInpEl.value = '0';
+                actInpEl.dispatchEvent(new Event('input'));
+              }
               showToast('開始前状態にリセットしました（「保存する」で確定）');
             } else if (targetId === 'inpEnd') {
-              if (actInpEl) actInpEl.value = '0';
+              if (actInpEl) {
+                actInpEl.value = '0';
+                actInpEl.dispatchEvent(new Event('input'));
+              }
               showToast('終了時刻と実績をリセットしました（「保存する」で確定）');
             }
           });
@@ -3646,7 +3683,7 @@
               <div class="detail-box" style="display:flex; justify-content:space-between; align-items:center; padding:10px 12px;">
                 <span style="font-size:12px; font-weight:700; color:var(--text-muted);">これまでの実績</span>
                 <strong style="font-size:13px; color:var(--accent);">
-                  ${stats.count > 0 ? `実行 ${stats.count}回 ／ 平均 ${stats.avgMin}分` : 'まだ完了記録がありません'}
+                  ${stats.count > 0 ? `実行 ${stats.count}回 ／ 平均 ${fmtMin(stats.avgMin)}` : 'まだ完了記録がありません'}
                 </strong>
               </div>
               <div>
@@ -3668,7 +3705,10 @@
                 </div>
               </div>
               <div class="form-group">
-                <label class="form-label" for="inpRtEst">見積時間（分）</label>
+                <label class="form-label" for="inpRtEst">
+                  <span>見積時間（分）</span>
+                  <span class="label-hint" id="previewRtEst"></span>
+                </label>
                 <input type="number" id="inpRtEst" class="form-control" min="1" max="600" inputmode="numeric" value="${rt.estimate || 15}" />
               </div>
             </div>
@@ -3717,6 +3757,8 @@
             </div>
           </div>
         `);
+
+        bindEstimatePreview(document.getElementById('inpRtEst'), document.getElementById('previewRtEst'));
 
         document.getElementById('btnCloseRt')?.addEventListener('click', closeModal);
         document.getElementById('btnCancelRt')?.addEventListener('click', closeModal);
