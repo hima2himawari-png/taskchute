@@ -761,6 +761,15 @@
       gap: 8px;
     }
 
+    .label-hint-btn {
+      appearance: none;
+      border: none;
+      background: none;
+      padding: 2px 0;
+      cursor: pointer;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
     .label-hint {
       font-size: 10px;
       font-weight: 600;
@@ -901,6 +910,70 @@
       white-space: nowrap !important;
       flex-shrink: 0 !important;
       touch-action: manipulation;
+    }
+
+    /* ルーチン選択リスト（新規タスク） */
+    .routine-picker {
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      overflow: hidden;
+      background-color: var(--surface);
+    }
+    .routine-picker-search {
+      width: 100%;
+      border: none;
+      border-bottom: 1px solid var(--border-color);
+      padding: 10px 12px;
+      font-size: 14px;
+      background-color: var(--bg-base);
+      color: var(--text-main);
+      outline: none;
+      box-sizing: border-box;
+    }
+    .routine-picker-list {
+      max-height: 196px;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .routine-picker-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      text-align: left;
+      border: none;
+      border-bottom: 1px solid var(--border-color);
+      background: transparent;
+      color: var(--text-main);
+      padding: 10px 12px;
+      cursor: pointer;
+      box-sizing: border-box;
+      touch-action: manipulation;
+    }
+    .routine-picker-item:last-child { border-bottom: none; }
+    .routine-picker-item.selected {
+      background-color: var(--accent-soft, var(--bg-base));
+      box-shadow: inset 3px 0 0 var(--accent);
+    }
+    .routine-picker-title {
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1.35;
+      min-width: 0;
+    }
+    .routine-picker-sub {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .routine-picker-empty {
+      padding: 14px 12px;
+      font-size: 13px;
+      color: var(--text-muted);
+      text-align: center;
     }
 
     .divider {
@@ -1665,7 +1738,7 @@
         if (!rt || !rt.enabled || rt.scheduleType !== 'after_days') return null;
 
         const days = Math.max(1, Number(rt.afterDays) || 1);
-        const baseDate = completedTask.date || getTodayStr();
+        const baseDate = getTodayStr(); // 完了した日から数える
         const nextDate = shiftDateStr(baseDate, days);
 
         const alreadyExists = state.tasks.some(
@@ -1707,22 +1780,43 @@
           t.status === 'completed' &&
           (t.routineId === rt.id || (!t.routineId && t.title === rt.title))
         );
-        if (matched.length === 0) return { count: 0, avgMin: 0 };
+        if (matched.length === 0) return { count: 0, avgMin: 0, avgIntervalDays: null, lastDate: null, nextGuessDate: null };
 
         const groups = new Map();
+        const groupDates = new Map();
         matched.forEach(t => {
           const key = t.seriesId || t.id;
           const mins = Number(t.actual) || Math.round((t.baseElapsedSec || 0) / 60);
           groups.set(key, (groups.get(key) || 0) + mins);
+          if (t.date && (!groupDates.has(key) || t.date > groupDates.get(key))) {
+            groupDates.set(key, t.date);
+          }
         });
 
         const count = groups.size;
         let totalMin = 0;
         groups.forEach(m => { totalMin += m; });
 
+        // 実行した日付（同日複数回は1日として数える）から頻度を出す
+        const execDates = Array.from(new Set(groupDates.values())).sort();
+        let avgIntervalDays = null;
+        if (execDates.length >= 2) {
+          const first = new Date(execDates[0] + 'T00:00:00');
+          const last = new Date(execDates[execDates.length - 1] + 'T00:00:00');
+          const spanDays = Math.round((last - first) / 86400000);
+          avgIntervalDays = Math.round((spanDays / (execDates.length - 1)) * 10) / 10;
+        }
+        const lastDate = execDates.length ? execDates[execDates.length - 1] : null;
+        const nextGuessDate = (lastDate && avgIntervalDays)
+          ? shiftDateStr(lastDate, Math.max(1, Math.round(avgIntervalDays)))
+          : null;
+
         return {
           count,
-          avgMin: Math.round(totalMin / count)
+          avgMin: Math.round(totalMin / count),
+          avgIntervalDays,
+          lastDate,
+          nextGuessDate
         };
       }
 
@@ -2723,10 +2817,22 @@
         });
       }
 
+      function formatRoutineFrequency(st) {
+        if (!st || !st.count) return '';
+        if (st.avgIntervalDays === null || st.avgIntervalDays === undefined) {
+          return st.lastDate ? `前回 ${formatDateShort(st.lastDate)}` : '';
+        }
+        const iv = Number.isInteger(st.avgIntervalDays) ? st.avgIntervalDays : st.avgIntervalDays.toFixed(1);
+        let txt = `約${iv}日に1回`;
+        if (st.lastDate) txt += ` ／ 前回 ${formatDateShort(st.lastDate)}`;
+        if (st.nextGuessDate) txt += ` ／ 次回目安 ${formatDateShort(st.nextGuessDate)}`;
+        return txt;
+      }
+
       function formatRoutineText(rt) {
         if (rt.scheduleType === 'daily') return '毎日';
         if (rt.scheduleType === 'irregular') return '不定期';
-        if (rt.scheduleType === 'after_days') return `完了${Math.max(1, Number(rt.afterDays) || 1)}日後`;
+        if (rt.scheduleType === 'after_days') return `${Math.max(1, Number(rt.afterDays) || 1)}日ごと（完了から）`;
         const days = (rt.weekdays || []).slice().sort((a, b) => MON_FIRST_ORDER.indexOf(a) - MON_FIRST_ORDER.indexOf(b)).map(d => WEEKDAY_NAMES[d]).join('・') || '未選択';
         if (rt.scheduleType === 'weekly') return `毎週 ${days}`;
         const weeks = (rt.nthWeeks || []).slice().sort().map(w => `第${w}`).join('・') || '未選択';
@@ -2748,7 +2854,7 @@
           html += state.routines.map(rt => {
             const st = getRoutineStats(rt);
             const statTag = st.count > 0
-              ? `<span class="stat-pill">実績 ${st.count}回 / 平均${fmtMin(st.avgMin)}</span>`
+              ? `<span class="stat-pill">実績 ${st.count}回 / 平均${fmtMin(st.avgMin)}${st.avgIntervalDays ? ` / 約${Number.isInteger(st.avgIntervalDays) ? st.avgIntervalDays : st.avgIntervalDays.toFixed(1)}日に1回` : ''}</span>`
               : `<span class="duration-pill">実績なし</span>`;
             return `
               <div class="routine-row-wrap" data-rt-row-id="${rt.id}">
@@ -3239,15 +3345,23 @@
           <div class="modal-body">
             ${hasRoutines ? `
               <div class="form-group">
-                <label class="form-label" for="selRoutineTemplate">ルーチンから選ぶ</label>
-                <select id="selRoutineTemplate" class="form-control">
-                  <option value="">選択しない（単発タスク）</option>
-                  ${state.routines.map(r => `
-                    <option value="${esc(r.id)}" ${formValues.routineId === r.id ? 'selected' : ''}>
-                      ${esc(r.title)}（${formatRoutineText(r)} / 見積${fmtMin(r.estimate)}）
-                    </option>
-                  `).join('')}
-                </select>
+                <label class="form-label" for="inpRoutineSearch">ルーチンから選ぶ</label>
+                <div class="routine-picker">
+                  <input type="search" id="inpRoutineSearch" class="routine-picker-search" placeholder="ルーチン名で検索" autocomplete="off" />
+                  <div class="routine-picker-list" id="routinePickerList">
+                    <button type="button" class="routine-picker-item ${!formValues.routineId ? 'selected' : ''}" data-pick-routine="">
+                      <span class="routine-picker-title">選択しない</span>
+                      <span class="routine-picker-sub">単発タスク</span>
+                    </button>
+                    ${state.routines.map(r => `
+                      <button type="button" class="routine-picker-item ${formValues.routineId === r.id ? 'selected' : ''}" data-pick-routine="${esc(r.id)}" data-pick-title="${esc(r.title)}">
+                        <span class="routine-picker-title">${esc(r.title)}</span>
+                        <span class="routine-picker-sub">${formatRoutineText(r)} / 見積${fmtMin(r.estimate)}</span>
+                      </button>
+                    `).join('')}
+                    <div class="routine-picker-empty" id="routinePickerEmpty" style="display:none;">見つかりません</div>
+                  </div>
+                </div>
               </div>
             ` : ''}
 
@@ -3285,7 +3399,7 @@
               <div class="form-group" id="grpStartTime">
                 <label class="form-label" for="inpStart">
                   <span>開始時刻</span>
-                  <span class="label-hint">長押しで直前終了</span>
+                  <button type="button" class="label-hint label-hint-btn" id="btnFillPrevEnd">直前終了を入れる</button>
                 </label>
                 <div class="input-with-btn">
                   <input type="time" id="inpStart" class="form-control" value="${esc(formValues.startTime)}" />
@@ -3295,7 +3409,7 @@
               <div class="form-group" id="grpEndTime">
                 <label class="form-label" for="inpEnd">
                   <span>終了時刻</span>
-                  <span class="label-hint">長押しで見積加算</span>
+                  <button type="button" class="label-hint label-hint-btn" id="btnFillEstEnd">見積で終了を入れる</button>
                 </label>
                 <div class="input-with-btn">
                   <input type="time" id="inpEnd" class="form-control" value="${esc(formValues.endTime)}" />
@@ -3367,9 +3481,12 @@
         startInpEl?.addEventListener('change', syncActualFromTimes);
         endInpEl?.addEventListener('change', syncActualFromTimes);
 
-        const selRoutineEl = document.getElementById('selRoutineTemplate');
-        selRoutineEl?.addEventListener('change', () => {
-          const pickedId = selRoutineEl.value;
+        const routinePickerList = document.getElementById('routinePickerList');
+        routinePickerList?.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-pick-routine]');
+          if (!btn) return;
+          routinePickerList.querySelectorAll('[data-pick-routine]').forEach(b => b.classList.toggle('selected', b === btn));
+          const pickedId = btn.dataset.pickRoutine;
           if (!pickedId) {
             selectedRoutineId = null;
             return;
@@ -3384,6 +3501,18 @@
           }
           document.getElementById('inpTarget').value = pickedRt.targetTime || '';
           showToast(`「${pickedRt.title}」の内容を入力しました`);
+        });
+        document.getElementById('inpRoutineSearch')?.addEventListener('input', (e) => {
+          const q = e.target.value.trim().toLowerCase();
+          let visible = 0;
+          routinePickerList?.querySelectorAll('[data-pick-routine]').forEach(btn => {
+            const title = (btn.dataset.pickTitle || '').toLowerCase();
+            const show = !q || title.includes(q);
+            btn.style.display = show ? '' : 'none';
+            if (show && btn.dataset.pickRoutine) visible++;
+          });
+          const emptyEl = document.getElementById('routinePickerEmpty');
+          if (emptyEl) emptyEl.style.display = (q && visible === 0) ? '' : 'none';
         });
 
         const fillPrevEndTime = () => {
@@ -3400,7 +3529,7 @@
           }
         };
         bindLongPressAction(startInpEl, fillPrevEndTime);
-        bindLongPressAction(document.querySelector('#grpStartTime .form-label'), fillPrevEndTime);
+        document.getElementById('btnFillPrevEnd')?.addEventListener('click', fillPrevEndTime);
 
         const fillEstimatedEndTime = () => {
           const startStr = startInpEl?.value || '';
@@ -3418,7 +3547,17 @@
           }
         };
         bindLongPressAction(endInpEl, fillEstimatedEndTime);
-        bindLongPressAction(document.querySelector('#grpEndTime .form-label'), fillEstimatedEndTime);
+        document.getElementById('btnFillEstEnd')?.addEventListener('click', fillEstimatedEndTime);
+
+        // 実績時間を入力したら、開始時刻＋実績で終了時刻に反映する
+        actInpEl?.addEventListener('change', () => {
+          const actVal = Math.max(0, Number(actInpEl.value) || 0);
+          const startMin = timeToMin(startInpEl?.value || '');
+          if (actVal > 0 && startMin !== null && endInpEl) {
+            endInpEl.value = minToTime(startMin + actVal);
+            showToast(`終了時刻に ${endInpEl.value} を入れました`);
+          }
+        });
 
         document.getElementById('btnPickTaskDate')?.addEventListener('click', () => {
           const currentDraft = {
@@ -3680,11 +3819,14 @@
           </div>
           <div class="modal-body">
             ${isEdit ? `
-              <div class="detail-box" style="display:flex; justify-content:space-between; align-items:center; padding:10px 12px;">
-                <span style="font-size:12px; font-weight:700; color:var(--text-muted);">これまでの実績</span>
-                <strong style="font-size:13px; color:var(--accent);">
-                  ${stats.count > 0 ? `実行 ${stats.count}回 ／ 平均 ${fmtMin(stats.avgMin)}` : 'まだ完了記録がありません'}
-                </strong>
+              <div class="detail-box" style="padding:10px 12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                  <span style="font-size:12px; font-weight:700; color:var(--text-muted);">これまでの実績</span>
+                  <strong style="font-size:13px; color:var(--accent);">
+                    ${stats.count > 0 ? `実行 ${stats.count}回 ／ 平均 ${fmtMin(stats.avgMin)}` : 'まだ完了記録がありません'}
+                  </strong>
+                </div>
+                ${stats.count > 0 && formatRoutineFrequency(stats) ? `<div style="margin-top:6px; text-align:right; font-size:12px; font-weight:700; color:var(--text-main);">${formatRoutineFrequency(stats)}</div>` : ''}
               </div>
               <div>
                 <button type="button" class="btn soft-accent" id="btnAddRoutineToTasks" style="width:100%; height:40px; font-size:13px;">
@@ -3719,7 +3861,7 @@
                 <button type="button" class="chip-btn ${selType === 'daily' ? 'selected' : ''}" data-type="daily">毎日</button>
                 <button type="button" class="chip-btn ${selType === 'weekly' ? 'selected' : ''}" data-type="weekly">曜日指定</button>
                 <button type="button" class="chip-btn ${selType === 'nth_weekly' ? 'selected' : ''}" data-type="nth_weekly">第1〜第5週</button>
-                <button type="button" class="chip-btn ${selType === 'after_days' ? 'selected' : ''}" data-type="after_days">完了N日後</button>
+                <button type="button" class="chip-btn ${selType === 'after_days' ? 'selected' : ''}" data-type="after_days">何日ごと</button>
                 <button type="button" class="chip-btn ${selType === 'irregular' ? 'selected' : ''}" data-type="irregular">不定期</button>
               </div>
             </div>
@@ -3736,12 +3878,12 @@
               </div>
             </div>
             <div class="form-group" id="blkAfterDays" style="display:${selType === 'after_days' ? 'flex' : 'none'};">
-              <label class="form-label" for="inpRtAfterDays">完了から何日後に繰り返すか（日）</label>
+              <label class="form-label" for="inpRtAfterDays">何日ごとに繰り返すか（完了した日から数える）</label>
               <div class="input-with-btn">
                 <input type="number" id="inpRtAfterDays" class="form-control" min="1" max="365" inputmode="numeric" value="${initAfterDays}" />
-                <span class="nowrap" style="font-size:14px; font-weight:700; color:var(--text-main);">日後</span>
+                <span class="nowrap" style="font-size:14px; font-weight:700; color:var(--text-main);">日ごと</span>
               </div>
-              <div style="font-size:11px; color:var(--text-muted);">タスクを完了した日の N日後に次のタスクが自動で追加されます。</div>
+              <div style="font-size:11px; color:var(--text-muted);">タスクを完了した日から数えて、N日後に次のタスクが自動で追加されます。</div>
             </div>
             <div class="form-group" id="blkIrregular" style="display:${selType === 'irregular' ? 'flex' : 'none'};">
               <div style="font-size:12px; color:var(--text-muted); background:var(--bg-base); padding:10px 12px; border-radius:8px; border:1px solid var(--border-color);">
@@ -3879,6 +4021,35 @@
                 routineId: newRt.id,
                 isInterruptedPart: false
               });
+            }
+          }
+          if (isEdit && selType === 'after_days') {
+            const hasPending = state.tasks.some(t => t.routineId === rt.id && t.status !== 'completed');
+            if (!hasPending) {
+              const st = getRoutineStats(rt);
+              let seedDate = getTodayStr();
+              if (st.lastDate) {
+                const cand = shiftDateStr(st.lastDate, Math.max(1, Number(rt.afterDays) || 1));
+                if (cand > seedDate) seedDate = cand;
+              }
+              state.tasks.push({
+                id: genId('tk'),
+                seriesId: genId('sr'),
+                date: seedDate,
+                title: rt.title,
+                status: 'pending',
+                estimate: rt.estimate,
+                actual: 0,
+                targetTime: rt.targetTime || '',
+                startTime: '',
+                endTime: '',
+                startedAtMs: null,
+                baseElapsedSec: 0,
+                comment: '',
+                routineId: rt.id,
+                isInterruptedPart: false
+              });
+              showToast(`次回分を ${formatDateShort(seedDate)} に登録しました`);
             }
           }
           applyDateTasks(state.currentDate);
