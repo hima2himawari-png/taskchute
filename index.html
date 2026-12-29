@@ -2795,14 +2795,25 @@
         });
       }
 
+      let commentSearchQuery = '';
       function renderCommentsView() {
         const main = document.getElementById('mainContent');
-        const list = state.tasks.filter(t => t.comment && t.comment.trim().length > 0).slice().reverse();
-        if (list.length === 0) {
-          main.innerHTML = `<div class="empty-state">コメントがあるタスクはありません。</div>`;
-          return;
-        }
-        main.innerHTML = list.map(t => `
+        const all = state.tasks.filter(t => t.comment && t.comment.trim().length > 0).slice().reverse();
+        const q = commentSearchQuery.trim().toLowerCase();
+        const list = q
+          ? all.filter(t => (t.title || '').toLowerCase().includes(q) || (t.comment || '').toLowerCase().includes(q))
+          : all;
+        const searchHtml = `
+          <div style="position:sticky; top:0; z-index:5; background:var(--bg-base); padding:2px 0 10px;">
+            <input type="search" id="inpCommentSearch" class="form-control" placeholder="タスク名・コメントで検索" value="${esc(commentSearchQuery)}" autocomplete="off" />
+            <div style="font-size:11px; color:var(--text-muted); margin-top:6px;">${q ? `${list.length}件見つかりました（全${all.length}件中）` : `コメント ${all.length}件`}</div>
+          </div>`;
+        if (all.length === 0) {
+          main.innerHTML = searchHtml + `<div class="empty-state">コメントがあるタスクはありません。</div>`;
+        } else if (list.length === 0) {
+          main.innerHTML = searchHtml + `<div class="empty-state">「${esc(commentSearchQuery)}」に当たるコメントはありません。</div>`;
+        } else {
+        main.innerHTML = searchHtml + list.map(t => `
           <div class="card-box" style="cursor:pointer;" data-open-id="${t.id}">
             <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-muted); margin-bottom:4px;">
               <span>${formatDateShort(t.date)}</span>
@@ -2812,8 +2823,17 @@
             <div style="font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--bg-base); padding:10px 12px; border-radius:8px; line-height:1.55;">${esc(t.comment)}</div>
           </div>
         `).join('');
+        }
         main.querySelectorAll('[data-open-id]').forEach(el => {
           el.addEventListener('click', () => openTaskModal(el.dataset.openId));
+        });
+        const searchEl = document.getElementById('inpCommentSearch');
+        searchEl?.addEventListener('input', () => {
+          commentSearchQuery = searchEl.value;
+          const pos = searchEl.selectionStart;
+          renderCommentsView();
+          const el2 = document.getElementById('inpCommentSearch');
+          if (el2) { el2.focus(); try { el2.setSelectionRange(pos, pos); } catch (e) {} }
         });
       }
 
