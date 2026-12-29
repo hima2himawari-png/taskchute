@@ -2802,7 +2802,11 @@
 
         main.innerHTML = `
           <div style="position:sticky; top:0; z-index:5; background:var(--bg-base); padding:2px 0 10px;">
-            <input type="search" id="inpCommentSearch" class="form-control" placeholder="タスク名・コメントで検索" value="${esc(commentSearchQuery)}" autocomplete="off" />
+            <div class="input-with-btn">
+              <input type="text" inputmode="search" enterkeyhint="search" id="inpCommentSearch" class="form-control" placeholder="タスク名・コメントで検索" value="${esc(commentSearchQuery)}" autocomplete="off" />
+              <button type="button" class="clear-time-btn" id="btnCommentSearch">検索</button>
+              <button type="button" class="clear-time-btn" id="btnCommentSearchClear">クリア</button>
+            </div>
             <div id="commentSearchCount" style="font-size:11px; color:var(--text-muted); margin-top:6px;"></div>
           </div>
           <div id="commentList"></div>`;
@@ -2839,10 +2843,22 @@
         }
 
         updateList();
-        // 入力欄自体は再描画しない（日本語入力の変換中に二重入力になるため）
-        searchEl?.addEventListener('input', () => {
+        function doSearch() {
           commentSearchQuery = searchEl.value;
           updateList();
+          searchEl.blur();
+        }
+        document.getElementById('btnCommentSearch')?.addEventListener('click', doSearch);
+        document.getElementById('btnCommentSearchClear')?.addEventListener('click', () => {
+          searchEl.value = '';
+          commentSearchQuery = '';
+          updateList();
+        });
+        searchEl?.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            doSearch();
+          }
         });
       }
 
@@ -3376,7 +3392,7 @@
               <div class="form-group">
                 <label class="form-label" for="inpRoutineSearch">ルーチンから選ぶ</label>
                 <div class="routine-picker">
-                  <input type="search" id="inpRoutineSearch" class="routine-picker-search" placeholder="ルーチン名で検索" autocomplete="off" />
+                  <input type="text" inputmode="search" enterkeyhint="search" id="inpRoutineSearch" class="routine-picker-search" placeholder="ルーチン名で検索" autocomplete="off" />
                   <div class="routine-picker-list" id="routinePickerList">
                     <button type="button" class="routine-picker-item ${!formValues.routineId ? 'selected' : ''}" data-pick-routine="">
                       <span class="routine-picker-title">選択しない</span>
