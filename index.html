@@ -1507,12 +1507,26 @@
       }
 
       // 分入力欄のライブ換算プレビュー更新（60分以上のときだけ表示）
+      // 見積・実績は「214」でも「3:34」「3h34」「3時間34分」でも入力できる
+      function parseDurationMin(raw) {
+        const str = String(raw ?? '').trim();
+        if (!str) return 0;
+        const colon = str.match(/^(\d+)[:：](\d{1,2})$/);
+        if (colon) return Number(colon[1]) * 60 + Number(colon[2]);
+        const jp = str.match(/^(\d+)\s*(?:時間|h)\s*(\d+)?\s*(?:分|m)?$/i);
+        if (jp) return Number(jp[1]) * 60 + (Number(jp[2]) || 0);
+        const mins = str.match(/^(\d+)\s*(?:分|m)$/i);
+        if (mins) return Number(mins[1]);
+        const num = Number(str);
+        return Number.isNaN(num) ? 0 : num;
+      }
+
       function bindEstimatePreview(inputEl, previewEl) {
         if (!inputEl || !previewEl) return;
         const update = () => {
-          const val = Number(inputEl.value);
-          if (!Number.isNaN(val) && val >= 60) {
-            previewEl.textContent = `= ${fmtMin(val)}`;
+          const val = parseDurationMin(inputEl.value);
+          if (val >= 60) {
+            previewEl.textContent = `= ${val}分（${fmtMin(val)}）`;
           } else {
             previewEl.textContent = '';
           }
@@ -3466,17 +3480,17 @@
             <div class="form-row-2">
               <div class="form-group">
                 <label class="form-label" for="inpEst">
-                  <span>見積時間（分）</span>
+                  <span>見積時間（分 / 3:34）</span>
                   <span class="label-hint" id="previewEst"></span>
                 </label>
-                <input type="number" id="inpEst" class="form-control" min="1" max="600" inputmode="numeric" value="${formValues.estimate}" placeholder="20" />
+                <input type="text" id="inpEst" class="form-control" inputmode="text" value="${formValues.estimate}" placeholder="20 / 3:34" />
               </div>
               <div class="form-group">
                 <label class="form-label" for="inpAct">
-                  <span>実績時間（分）</span>
+                  <span>実績時間（分 / 3:34）</span>
                   <span class="label-hint" id="previewAct"></span>
                 </label>
-                <input type="number" id="inpAct" class="form-control" min="0" max="1440" inputmode="numeric" value="${formValues.actual}" />
+                <input type="text" id="inpAct" class="form-control" inputmode="text" value="${formValues.actual}" placeholder="0 / 3:34" />
               </div>
             </div>
 
@@ -3583,7 +3597,7 @@
             showToast('先に開始時刻を入力してください');
             return;
           }
-          const estVal = Math.max(1, Number(estInpEl?.value) || 20);
+          const estVal = Math.max(1, parseDurationMin(estInpEl?.value) || 20);
           const endStr = minToTime(startMin + estVal);
           if (endInpEl) {
             endInpEl.value = endStr;
@@ -3596,7 +3610,7 @@
 
         // 実績時間を入力したら、開始時刻＋実績で終了時刻に反映する
         actInpEl?.addEventListener('change', () => {
-          const actVal = Math.max(0, Number(actInpEl.value) || 0);
+          const actVal = Math.max(0, parseDurationMin(actInpEl.value) || 0);
           const startMin = timeToMin(startInpEl?.value || '');
           if (actVal > 0 && startMin !== null && endInpEl) {
             endInpEl.value = minToTime(startMin + actVal);
@@ -3649,7 +3663,7 @@
         document.getElementById('btnPromoteRoutine')?.addEventListener('click', () => {
           const currentTitle = document.getElementById('inpTitle').value.trim() || baseTask.title;
           const currentDateVal = document.getElementById('inpDate').value || baseTask.date;
-          const currentEst = Math.max(1, Number(document.getElementById('inpEst').value) || baseTask.estimate || 20);
+          const currentEst = Math.max(1, parseDurationMin(document.getElementById('inpEst').value) || baseTask.estimate || 20);
           const currentTarget = document.getElementById('inpTarget').value || baseTask.targetTime || '';
           baseTask.title = currentTitle;
           baseTask.date = currentDateVal;
@@ -3694,8 +3708,8 @@
           }
           const dateVal = document.getElementById('inpDate').value || state.currentDate;
           const estRaw = document.getElementById('inpEst').value.trim();
-          const estVal = Math.max(1, Number(estRaw) || 20);
-          const actRaw = Number(document.getElementById('inpAct').value) || 0;
+          const estVal = Math.max(1, parseDurationMin(estRaw) || 20);
+          const actRaw = parseDurationMin(document.getElementById('inpAct').value) || 0;
           const targetVal = document.getElementById('inpTarget').value || '';
           const startVal = document.getElementById('inpStart').value || '';
           const endVal = document.getElementById('inpEnd').value || '';
@@ -3912,10 +3926,10 @@
               </div>
               <div class="form-group">
                 <label class="form-label" for="inpRtEst">
-                  <span>見積時間（分）</span>
+                  <span>見積時間（分 / 3:34）</span>
                   <span class="label-hint" id="previewRtEst"></span>
                 </label>
-                <input type="number" id="inpRtEst" class="form-control" min="1" max="600" inputmode="numeric" value="${rt.estimate || 15}" />
+                <input type="text" id="inpRtEst" class="form-control" inputmode="text" value="${rt.estimate || 15}" placeholder="15 / 3:34" />
               </div>
             </div>
             <div class="divider"></div>
@@ -3975,7 +3989,7 @@
             showToast('ルーチン名を入力してください');
             return;
           }
-          const estVal = Math.max(1, Number(document.getElementById('inpRtEst').value) || 15);
+          const estVal = Math.max(1, parseDurationMin(document.getElementById('inpRtEst').value) || 15);
           const targetVal = document.getElementById('inpRtTarget').value || '';
           const afterDaysVal = Math.max(1, Number(document.getElementById('inpRtAfterDays')?.value) || 3);
 
@@ -4041,7 +4055,7 @@
             showToast('ルーチン名を入力してください');
             return;
           }
-          const estVal = Math.max(1, Number(document.getElementById('inpRtEst').value) || 15);
+          const estVal = Math.max(1, parseDurationMin(document.getElementById('inpRtEst').value) || 15);
           const targetVal = document.getElementById('inpRtTarget').value || '';
           const afterDaysVal = Math.max(1, Number(document.getElementById('inpRtAfterDays')?.value) || 3);
 
