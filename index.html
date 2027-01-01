@@ -3709,6 +3709,9 @@
             const prevDate = baseTask.date;
             const prevStatus = baseTask.status;
             const prevStartTime = baseTask.startTime || '';
+            const prevActual = Number(baseTask.actual) || 0;
+            const prevEstimate = Number(baseTask.estimate) || 0;
+            const prevSeriesId = baseTask.seriesId || null;
 
             baseTask.title = titleVal;
             baseTask.date = dateVal;
@@ -3760,6 +3763,22 @@
               } else if (startMs !== null && (prevStartTime !== startVal || prevDate !== dateVal)) {
                 baseTask.baseElapsedSec = 0;
                 baseTask.startedAtMs = startMs;
+              }
+            }
+
+            // 中断引継ぎ済みブロックの実績・見積を後から直したら、
+            // 同じシリーズの続きブロックの残り見積も同じ分だけ直す
+            if (prevSeriesId && baseTask.isInterruptedPart && baseTask.status === 'completed') {
+              const delta = (estVal - prevEstimate) - (actVal - prevActual);
+              if (delta !== 0) {
+                const nextPart = state.tasks.find(t =>
+                  t.id !== baseTask.id &&
+                  t.seriesId === prevSeriesId &&
+                  (t.status === 'pending' || t.status === 'running')
+                );
+                if (nextPart) {
+                  nextPart.estimate = Math.max(1, (Number(nextPart.estimate) || 1) + delta);
+                }
               }
             }
 
